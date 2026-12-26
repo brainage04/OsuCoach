@@ -28,11 +28,19 @@ def collect(db, data, user):
             )
 
 
-def watch(db, data, user):
+def watch(db, data, user, sensors=None):
     previous = None
     due = 0
     while True:
+        pending = []
+        if sensors is not None:
+            while not sensors.empty():
+                pending.append(sensors.get())
         submitted = ingest_logs(db, data / "logs")
+        if pending:
+            from .sensors import store_results
+
+            store_results(db, pending)
         active = running()
         if (
             submitted
@@ -67,6 +75,7 @@ def main():
     for action in (
         "ingest",
         "watch",
+        "sensors-check",
         "session",
         "report",
         "suggest",
@@ -84,6 +93,26 @@ def main():
             default=os.environ.get("OSU_COACH_DB", share / "osu-coach/activity.db"),
         )
         cmd.add_argument("--user-id", type=positive, default=os.getenv("OSU_USER_ID"))
+        if action in ("watch", "sensors-check"):
+            from .features import FULL, region
+
+            cmd.add_argument("--aim-roi", type=region, default=FULL)
+            cmd.add_argument("--tap-roi", type=region, default=FULL)
+            cmd.add_argument("--enable-mic", action="store_true")
+            cmd.add_argument("--enable-cam", action="store_true")
+            cmd.add_argument(
+                "--mic-device", default=os.getenv("OSU_COACH_MIC_DEVICE", "auto")
+            )
+            cmd.add_argument(
+                "--cam-device",
+                type=Path,
+                default=os.getenv("OSU_COACH_CAM_DEVICE", "/dev/video0"),
+            )
+            if action == "watch":
+                cmd.add_argument("--keep-clips", action="store_true")
+            else:
+                cmd.set_defaults(keep_clips=False)
+                cmd.add_argument("--seconds", type=positive, default=2)
         if action in ("session", "report"):
             period = cmd.add_mutually_exclusive_group()
             period.add_argument(
@@ -101,6 +130,14 @@ def main():
                 cmd.add_argument("--name", default="00 Today's Practice")
     args = parser.parse_args()
     try:
+        if args.action == "sensors-check":
+            from .sensors import check
+
+            if not (args.enable_mic or args.enable_cam):
+                parser.error("Choose --enable-mic or --enable-cam to sample a device")
+            for line in check(args):
+                print(line)
+            return
         rotation = [
             positive(x) for x in os.getenv("OSU_COACH_ROTATION", "").split(",") if x
         ]
@@ -111,7 +148,13 @@ def main():
             if not (data / "logs").is_dir():
                 parser.error(f"Missing log directory: {data}/logs")
             if args.action == "watch":
-                watch(db, data, user)
+                if args.enable_mic or args.enable_cam:
+                    from .sensors import monitor
+
+                    with monitor(args) as sensors:
+                        watch(db, data, user, sensors)
+                else:
+                    watch(db, data, user)
             else:
                 ingest_logs(db, data / "logs")
                 collect(db, data, user)

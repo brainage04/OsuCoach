@@ -7,7 +7,7 @@ name = "osu-coach"
 version = "0.1.0"
 description = "Track local osu!lazer standard sessions and analyse replays to suggest practice maps."
 requires-python = ">=3.11"
-dependencies = ["rosu-pp-py==4.0.2"]
+dependencies = ["rosu-pp-py==4.0.2", "numpy>=2"]
 
 [project.scripts]
 osu-coach = "osu_coach.__main__:main"

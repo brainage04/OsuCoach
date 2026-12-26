@@ -7,6 +7,7 @@ OsuCoach reads local osu!lazer standard sessions and suggests practice maps. It 
 - Track retries, completed runs, selected maps and saved mod settings.
 - Compare timing, estimated aim and tapping misses, and pp gaps by difficulty.
 - Rank installed maps for speed, aim, hybrid practice or another FC attempt.
+- Compare tap timing and hand movement with replay misses using optional local sensors.
 
 ## Setup
 
@@ -22,6 +23,8 @@ pip install -e . pytest
 pytest
 ```
 
+Run the sensor state model with `PYTHONPATH=src bun test tests/player.test.js` after installing `@anomaly/tear` with Bun.
+
 ## Usage
 
 ```sh
@@ -35,6 +38,23 @@ osu-coach watch
 `OSU_DATA_DIR` and `OSU_COACH_DB` default to `osu` and `osu-coach/activity.db` under your XDG data directory. Set `OSU_USER_ID` to exclude other players’ saved replays from reports and record daily local play counts and mean accuracy. Local data does not include global rank or account pp. Set `OSU_COACH_ROTATION` to comma-separated beatmap IDs to prioritise normal-CS practice.
 
 Close lazer and keep it closed during `osu-coach sync-collection`. This command backs up `client.realm` beside the original and replaces only the membership of `00 Today's Practice`. Use `--name` to select another collection.
+
+## Local sensors
+
+Install PipeWire `pw-record`, `v4l2-ctl` and util-linux `setpriv`. The Nix package includes them. Both devices are off by default.
+
+```sh
+osu-coach sensors-check --enable-mic --enable-cam
+osu-coach watch --enable-mic --enable-cam
+```
+
+The check samples the selected devices for two seconds. Use `--seconds` to change the duration. Select a PipeWire node with `--mic-device` or a camera with `--cam-device` (default `/dev/video0`). The environment variables are `OSU_COACH_MIC_DEVICE` and `OSU_COACH_CAM_DEVICE`.
+
+Point the camera down at a contrasting surface with your wrists at the bottom. Set `--aim-roi` and `--tap-roi` to `left,top,right,bottom` as fractions of the frame. Both use the full frame by default. For example, use `--aim-roi 0,0,0.5,1 --tap-roi 0.5,0,1,1` for side-by-side hands.
+
+`watch` starts on a new SoloPlayer gameplay clock and stops on pause, exit or results. It analyzes each continuous stretch separately. Temporary recordings disappear after analysis. `watch --keep-clips` saves raw mono 16 kHz signed 16-bit PCM and 160×120 YUYV video at 15 fps under `clips` beside the database.
+
+Gallop compares odd and even intervals below 120 ms. Ratios near 1 indicate even taps. Tap RMS compares late impacts with early ones. Quiet gaps over eight seconds and sudden silhouette shifts are clues, not measurements of breathing, tension or grip. Background noise, lighting and other objects can distort them. Replay comparisons use log seeks and a two-second window before misses.
 
 ## Reading the report
 

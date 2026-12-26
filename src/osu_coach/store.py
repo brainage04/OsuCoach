@@ -15,6 +15,18 @@ CREATE TABLE IF NOT EXISTS replay_analysis(score_key TEXT PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS profile_snapshots(captured_at TEXT,user_id INTEGER,global_rank INTEGER,pp REAL,accuracy REAL,play_count INTEGER,PRIMARY KEY(captured_at,user_id));
 CREATE INDEX IF NOT EXISTS played ON scores(played_at);
 CREATE INDEX IF NOT EXISTS attempts ON play_attempts(start_ts);
+CREATE TABLE IF NOT EXISTS sensor_analysis(
+    attempt_id INTEGER REFERENCES play_attempts ON DELETE CASCADE,
+    log_offset INTEGER, clock TEXT, PRIMARY KEY(attempt_id,log_offset));
+CREATE TABLE IF NOT EXISTS audio_telemetry(
+    attempt_id INTEGER, log_offset INTEGER, tap_count INTEGER, gallop REAL,
+    creep REAL, longest_gap REAL, gaps TEXT, PRIMARY KEY(attempt_id,log_offset),
+    FOREIGN KEY(attempt_id,log_offset) REFERENCES sensor_analysis ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS cam_telemetry(
+    attempt_id INTEGER, log_offset INTEGER, poses TEXT, drift REAL, regrips TEXT,
+    area REAL, wrist_variance REAL, finger_variance REAL, wrist_shift REAL, tap_hand TEXT,
+    PRIMARY KEY(attempt_id,log_offset),
+    FOREIGN KEY(attempt_id,log_offset) REFERENCES sensor_analysis ON DELETE CASCADE);
 """
 
 

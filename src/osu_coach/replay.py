@@ -132,7 +132,7 @@ def timing(objects, clicks, rate, window, cs, miss_count):
             key=lambda i: abs(times[i] - time),
             default=None,
         )
-        candidates.append((index, x, y, previous, group))
+        candidates.append((index, x, y, previous, group, time))
         if index is not None:
             used.add(index)
     # Do not attribute every unmatched head to a miss: stacks can shift their positions.
@@ -144,8 +144,9 @@ def timing(objects, clicks, rate, window, cs, miss_count):
         ),
         reverse=True,
     )
-    for i, x, y, previous, group in candidates[:miss_count]:
+    for i, x, y, previous, group, time in candidates[:miss_count]:
         group["misses"] += 1
+        group.setdefault("miss_events", []).append((time, i is not None))
         if i is None:
             taps += 1
             continue

@@ -5,6 +5,9 @@
   dotnetCorePackages,
   autoPatchelfHook,
   procps,
+  pipewire,
+  v4l-utils,
+  util-linux,
   lsof,
   stdenv,
   icu,
@@ -31,9 +34,9 @@ python.buildPythonApplication {
   src = lib.cleanSource ./.;
   pyproject = true;
   build-system = [ python.setuptools ];
-  dependencies = [ rosu ];
+  dependencies = [ rosu python.numpy ];
   nativeBuildInputs = [ dotnetCorePackages.sdk_10_0 ];
-  nativeCheckInputs = [ python.pytestCheckHook procps ];
+  nativeCheckInputs = [ python.pytestCheckHook procps util-linux ];
   GAME = game;
   postBuild = ''
     export DOTNET_CLI_HOME=$TMPDIR
@@ -43,7 +46,7 @@ python.buildPythonApplication {
     makeWrapperArgs+=(
       --set GAME ${game}
       --set OSU_COACH_BRIDGE "$out/lib/bridge/Bridge.dll"
-      --prefix PATH : ${lib.makeBinPath [ dotnetCorePackages.runtime_10_0 procps lsof ]}
+      --prefix PATH : ${lib.makeBinPath [ dotnetCorePackages.runtime_10_0 procps lsof pipewire v4l-utils util-linux ]}
       --prefix LD_LIBRARY_PATH : ${game}:${lib.makeLibraryPath [ stdenv.cc.cc icu ]}
     )
   '';
