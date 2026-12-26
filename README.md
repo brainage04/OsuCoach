@@ -55,7 +55,7 @@ The game starts jumps at 1.35x and streams at 1.30x with Hidden, No Fail and Sco
 2. Threshold: Hold 96% over 40 seconds.
 3. Target: Hold 96% over 25 seconds at the goal tempo. Speed caps at 1.50x.
 
-A doubletap slows you down in any zone. In zones 2 and 3, the first gallop also slows you down. Overlapping six-tap windows count once for speed changes. The log counts every uneven window.
+A doubletap slows you down in any zone. In zones 2 and 3, the first sustained gallop also slows you down. For speed changes, one hand must stay slower across every six-tap window in a run of at least 32 taps. The log counts every uneven window.
 
 If you fall short by up to two percentage points, repeat the section. A larger gap or too many misses slows you down.
 

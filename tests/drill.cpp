@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
     assert(jitter.gallopWindows > 0);
     assert(advance(strict, 1.50f, 0, jitter.gallops, jitter.doubles, 1.f).result == Result::Cleared);
     Attempt uneven;
-    for(int i = 0; i < 16; ++i) {
+    for(int i = 0; i < 32; ++i) {
         const int ms = i * 56 + (i % 2) * 10;
         uneven.press({{ms, {0, 0}}, ms, bool(i % 2)});
     }
@@ -61,9 +61,19 @@ int main(int argc, char **argv) {
     };
     assert(play(0, 8) == Result::Up);
     assert(stream.gallopWindows == 4);
-    assert(advance(strict, 1.50f, 0, stream.gallops, 0, 1.f).result == Result::Down);
+    assert(advance(strict, 1.50f, 0, stream.gallops, 0, 1.f).result == Result::Cleared);
     assert(advance(strict, 1.50f, 0, 0, 1, 1.f).result == Result::Down);
-    assert(play(20, 28) == Result::Down);
+    assert(play(20, 28) == Result::Up);
+    for(int i = 32; i < 64; ++i) {
+        const int ms = i * 56 + (i % 2) * 10;
+        uneven.press({{ms, {0, 0}}, ms, bool(i % 2)});
+    }
+    assert(uneven.gallops == 1);
+    for(int i = 0; i < 32; ++i) {
+        const int ms = 4000 + i * 56 - (i % 2) * 10;
+        uneven.press({{ms, {0, 0}}, ms, bool(i % 2)});
+    }
+    assert(advance(stamina, 1.35f, 0, uneven.gallops, 0, 1.f).result == Result::Down);
     Attempt rhythm;
     auto tap = [&](int ms, bool right) { return rhythm.press({{ms, {0, 0}}, ms, right}); };
     assert(tap(0, false) == Habit::None);
@@ -78,7 +88,7 @@ int main(int argc, char **argv) {
     assert(tap(1970, true) == Habit::None);
     assert(tap(2060, false) == Habit::None);
     assert(tap(2120, true) == Habit::Gallop);
-    assert(rhythm.gallops == 1);
+    assert(rhythm.gallopWindows == 1 && rhythm.gallops == 0);
     for(int age : {9, 10, 40, 80, 81}) {
         Attempt aim;
         for(int i = 0; i < 1000; ++i) aim.sample({i, {200, 200}});

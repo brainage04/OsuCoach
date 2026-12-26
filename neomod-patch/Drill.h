@@ -62,12 +62,13 @@ struct Attempt {
     static constexpr int historyMs = 120, earliest = 80, latest = 10;
     static constexpr int fastMs = 120, doubleMs = 20, run = 6;
     static constexpr double uneven = 1.20;
+    static constexpr int episodeTaps = 32, episodeWindows = episodeTaps - run + 1;
     // A circle times out after its tap. Keep the lookback for taps still awaiting judgement.
     static constexpr int retainedMs = historyMs + 2 * fastMs;
     std::array<Sample, retainedMs> cursor{};
     std::array<Tap, 9> taps{};
-    size_t samples{}, presses{}, lastGallop{};
-    int left{}, early{}, gallops{}, gallopWindows{}, doubles{};
+    size_t samples{}, presses{};
+    int left{}, early{}, gallops{}, gallopWindows{}, doubles{}, handStreak{};
 
     void sample(Sample s) {
         if(samples && cursor[(samples - 1) % cursor.size()].ms == s.ms) --samples;
@@ -76,6 +77,8 @@ struct Attempt {
     const Tap &previous(size_t n) const { return taps[(presses - 1 - n) % taps.size()]; }
     Habit press(Tap t) {
         taps[presses++ % taps.size()] = t;
+        const int prior = handStreak;
+        handStreak = 0;
         if(presses >= 2 && previous(1).right != t.right && t.ms - previous(1).ms < doubleMs) {
             ++doubles;
             return Habit::Double;
@@ -92,11 +95,10 @@ struct Attempt {
         const double a = odd / 2., b = even / 3.;
         if(std::max(a, b) <= uneven * std::min(a, b)) return Habit::None;
         ++gallopWindows;
-        // One late tap can unbalance every overlapping window containing it.
-        if(presses - lastGallop >= run) {
-            ++gallops;
-            lastGallop = presses;
-        }
+        // The even gaps end on the newest tap's hand. The sign tracks which hand is slower.
+        const bool rightSlower = b > a ? t.right : !t.right;
+        handStreak = rightSlower ? std::max(0, prior) + 1 : std::min(0, prior) - 1;
+        if(std::abs(handStreak) == episodeWindows) ++gallops;
         return Habit::Gallop;
     }
     std::optional<Ghost> miss(int note, double window, Point center, float radius, Sample now) {
