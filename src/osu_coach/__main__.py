@@ -135,7 +135,9 @@ def main():
 
             if not (args.enable_mic or args.enable_cam):
                 parser.error("Choose --enable-mic or --enable-cam to sample a device")
-            return check(args)
+            for line in check(args):
+                print(line)
+            return
         rotation = [
             positive(x) for x in os.getenv("OSU_COACH_ROTATION", "").split(",") if x
         ]

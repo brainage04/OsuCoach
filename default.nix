@@ -6,7 +6,7 @@
   autoPatchelfHook,
   procps,
   pipewire,
-  ffmpeg,
+  v4l-utils,
   util-linux,
   lsof,
   stdenv,
@@ -46,7 +46,7 @@ python.buildPythonApplication {
     makeWrapperArgs+=(
       --set GAME ${game}
       --set OSU_COACH_BRIDGE "$out/lib/bridge/Bridge.dll"
-      --prefix PATH : ${lib.makeBinPath [ dotnetCorePackages.runtime_10_0 procps lsof pipewire ffmpeg util-linux ]}
+      --prefix PATH : ${lib.makeBinPath [ dotnetCorePackages.runtime_10_0 procps lsof pipewire v4l-utils util-linux ]}
       --prefix LD_LIBRARY_PATH : ${game}:${lib.makeLibraryPath [ stdenv.cc.cc icu ]}
     )
   '';

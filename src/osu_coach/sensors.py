@@ -61,33 +61,30 @@ def start(args):
         if not args.cam_device.exists():
             print(f"cam unavailable: {args.cam_device} not found", file=sys.stderr)
         else:
-            sources["cam"] = [
-                "ffmpeg",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-threads",
-                "1",
-                "-f",
-                "v4l2",
-                "-framerate",
-                str(FPS),
-                "-video_size",
-                "640x480",
-                "-i",
-                str(args.cam_device),
-                "-filter_threads",
-                "1",
-                "-vf",
-                f"scale={WIDTH}:{HEIGHT}:flags=neighbor",
-                "-pix_fmt",
-                "gray",
-                "-threads",
-                "1",
-                "-f",
-                "rawvideo",
-                "-",
-            ]
+            device = ["v4l2-ctl", "--device", str(args.cam_device)]
+            fmt = f"width={WIDTH},height={HEIGHT},pixelformat=YUYV"
+            try:
+                modes = subprocess.run(
+                    [*device, "--list-frameintervals", fmt],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    timeout=STOP_TIMEOUT,
+                    check=True,
+                )
+                if f"({FPS:.3f} fps)" not in modes.stdout:
+                    raise ValueError(f"{fmt} at {FPS} fps not supported")
+                sources["cam"] = [
+                    *device,
+                    "--silent",
+                    "--set-fmt-video",
+                    fmt,
+                    "--set-parm",
+                    str(FPS),
+                    "--stream-mmap",
+                    "--stream-to=-",
+                ]
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"cam unavailable: {error}", file=sys.stderr)
     clips = {}
     for sensor, command in sources.items():
         stream = None
@@ -140,30 +137,38 @@ def check(args):
             time.sleep(args.seconds)
     finally:
         stop(clips)
+    lines = []
     for sensor, (_, stream) in clips.items():
         if stream.closed:
             continue
         with stream:
             if sensor == "mic":
                 x = np.fromfile(stream, dtype="<i2").astype(float) / 32768
-                print(
+                lines.append(
                     f"mic {args.mic_device}: {len(x) / RATE:.2f} s, RMS {np.sqrt(np.mean(x * x)):.2%}, peak {np.abs(x).max():.2%}"
                 )
             else:
-                frames = os.fstat(stream.fileno()).st_size // (WIDTH * HEIGHT)
-                print(f"cam {args.cam_device}: {frames} frames at {WIDTH}x{HEIGHT}")
+                frames = os.fstat(stream.fileno()).st_size // (WIDTH * HEIGHT * 2)
+                lines.append(
+                    f"cam {args.cam_device}: {frames} frames at {WIDTH}x{HEIGHT}"
+                )
                 try:
                     values = camera(stream, args.aim_roi, args.tap_roi)
                     for name, hand in [
                         ("aim", values),
                         ("tap", json.loads(values.get("tap_hand", "{}"))),
                     ]:
-                        print(
-                            f"{name} center, size and angle (radians):",
-                            hand.get("poses", "not detected"),
-                        )
+                        poses = [p for p in json.loads(hand.get("poses", "[]")) if p]
+                        if poses:
+                            x, y, w, h, angle = poses[-1]
+                            lines.append(
+                                f"{name}: center {x:.0%}, {y:.0%}, size {w:.0%} × {h:.0%}, angle {np.degrees(angle):.0f}°"
+                            )
+                        else:
+                            lines.append(f"{name}: not detected")
                 except ValueError as error:
                     print(error, file=sys.stderr)
+    return lines
 
 
 def extract(clips, key, clock, results, args):

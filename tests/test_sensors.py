@@ -71,7 +71,7 @@ def frames(stream, shift):
         x = 12 + (shift if i >= 15 else 0)
         frame[30:70, x : x + 20] = 200
         frame[35:65, 100:125] = 210
-        stream.write(frame)
+        stream.write(np.stack((frame, np.full_like(frame, 128)), axis=-1))
     stream.seek(0)
 
 

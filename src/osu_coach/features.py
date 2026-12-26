@@ -123,11 +123,11 @@ def pose(frame, roi):
 
 def track(stream, roi):
     stream.seek(0)
-    frame = np.empty((HEIGHT, WIDTH), dtype=np.uint8)
+    frame = np.empty((HEIGHT, WIDTH, 2), dtype=np.uint8)
     tracks, times = [], []
     index = 0
     while stream.readinto(frame) == frame.nbytes:
-        point = pose(frame, roi)
+        point = pose(frame[:, :, 0], roi)
         if point is not None:
             tracks.append(point)
             times.append(index)
