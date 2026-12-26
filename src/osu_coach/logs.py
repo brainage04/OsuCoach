@@ -54,6 +54,11 @@ def ingest_logs(db, folder):
                 state["end"] = ts
                 if event(db, session, state, ts, line):
                     submitted = True
+                if state["active"] and "StartGameplayClock" in line:
+                    db.execute(
+                        "INSERT INTO sensor_analysis(attempt_id,log_offset) VALUES (?,?)",
+                        (state["active"], offset),
+                    )
             db.execute(
                 "UPDATE sessions SET start_ts=?,end_ts=? WHERE session_id=?",
                 (state.get("start"), state.get("end"), session),
@@ -76,6 +81,7 @@ def event(db, session, s, ts, line):
         kind = "mod_overlay"
     elif "entered SoloPlayer" in line:
         s["in_player"] = True
+        s.pop("stop", None)
         s["active"] = None
         return
     elif "StartGameplayClock" in line and s["in_player"]:

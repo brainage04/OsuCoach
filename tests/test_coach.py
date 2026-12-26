@@ -140,6 +140,11 @@ def test_real_time_hr_misses_sliderbreak_and_pp():
     assert result["mean_error_ms"] == 0
     assert result["early_count"] == result["late_count"] == 1
     assert result["aim_misses"] == 2 and result["tap_misses"] == 1
+    assert sorted(
+        event
+        for group in json.loads(result["segments"])
+        for event in group.get("miss_events", [])
+    ) == [[2000, True], [2500, True], [3000, False]]
     assert result["undershoot_misses"] == result["overshoot_misses"] == 1
     assert result["mean_aim_miss_px"] == 50
     assert result["sliderbreaks"] == 1 and result["misses_late_q"] == 2

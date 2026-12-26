@@ -6,3 +6,5 @@ bridge/bin/
 bridge/obj/
 result
 .venv/
+node_modules/
+.tear-failures/

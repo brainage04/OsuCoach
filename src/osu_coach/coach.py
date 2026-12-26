@@ -2,6 +2,8 @@ import json
 from collections import Counter, defaultdict
 from statistics import fmean, median
 
+from .sensor_report import sensor_lines
+
 MODES = ("speed", "aim", "hybrid", "choke", "fresh", "all")
 BPM_WIDTH = 20
 RECENT_PLAYS = 100
@@ -85,6 +87,7 @@ def report(db, user, since, rotation, detail, session=None):
         f"# {'Training report' if detail else 'Session'} since {since} UTC",
         "",
         *attempts_summary(attempts),
+        *sensor_lines(db, attempts, rows),
         "",
     ]
     manual = [r for r in rows if r["manual"]]
