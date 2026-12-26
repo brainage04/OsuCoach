@@ -8,14 +8,13 @@ from bisect import bisect_left, bisect_right
 
 import rosu_pp_py as rosu
 
+from . import forensics as fx
 from .realm import asset, options
 from .store import save
 
 MAX_REPLAY_BYTES = 128 * 1024 * 1024
-PLAYFIELD_HEIGHT = 384
-KEY_MASK = 0b1111
+LEFT, RIGHT = 0b0101, 0b1010
 SEED = -12345
-CIRCLE_OR_SLIDER = 3
 
 
 def read_string(stream):
@@ -33,7 +32,7 @@ def read_string(stream):
     raise ValueError("Invalid replay string length")
 
 
-def presses(stream, digest):
+def frames(stream, digest):
     if stream.read(1) != b"\0":
         raise ValueError("Expected osu!standard replay")
     stream.read(4)
@@ -58,41 +57,31 @@ def presses(stream, digest):
         if delta == SEED:
             continue
         time += delta
-        keys = int(keys) & KEY_MASK
-        if keys & ~previous:
-            yield time, float(x), float(y)
-        previous = keys
+        keys = int(keys)
+        down = int(bool(keys & LEFT)) | (int(bool(keys & RIGHT)) << 1)
+        yield time, float(x), float(y), down & ~previous
+        previous = down
 
 
-def heads(raw, flip):
-    _, section, body = raw.partition(b"[HitObjects]")
-    if not section:
-        raise ValueError("Missing hit objects")
-    for line in body.splitlines():
-        line = line.strip()
-        if line.startswith(b"["):
-            break
-        if not line or line.startswith(b"//"):
-            continue
-        x, y, t, kind, *_ = line.split(b",", 4)
-        if int(kind) & CIRCLE_OR_SLIDER:
-            yield float(t), float(x), PLAYFIELD_HEIGHT - float(y) if flip else float(y)
+def presses(stream, digest):
+    for t, x, y, pressed in frames(stream, digest):
+        if pressed:
+            yield t, x, y
 
 
-def timing(objects, clicks, rate, window, cs, miss_count):
-    if not objects:
-        raise ValueError("No circle or slider heads")
-    radius = 32 * (1 - 0.7 * (cs - 5) / 5) * 1.00041
+def timing(objects, clicks, drain, cursor, window, cs, miss_count):
+    rate = drain.rate
+    radius = 54.4 - 4.48 * cs
+    hits, samples, hit_errors = [], [], {}
     times = [p[0] for p in clicks]
     used = set()
     errors = []
     unmatched = []
     segments = [dict(heads=0, misses=0, errors=[]) for _ in range(3)]
-    start = objects[0][0]
-    span = max(1, objects[-1][0] - start)
     previous = None
-    for time, x, y in objects:
-        progress = (time - start) / span
+    for pos, obj in enumerate(objects):
+        time, x, y = obj.time, obj.x, obj.y
+        progress = drain.elapsed(time) / max(1, drain.total)
         group = segments[0 if progress < 0.25 else 1 if progress < 0.75 else 2]
         group["heads"] += 1
         best = None
@@ -101,7 +90,7 @@ def timing(objects, clicks, rate, window, cs, miss_count):
         ):
             if i in used:
                 continue
-            t, cx, cy = clicks[i]
+            t, cx, cy, _ = clicks[i]
             distance = math.hypot(cx - x, cy - y)
             candidate = (distance > radius, abs(t - time), distance, i)
             if best is None or candidate < best:
@@ -112,13 +101,17 @@ def timing(objects, clicks, rate, window, cs, miss_count):
             error = (times[i] - time) / rate
             errors.append(error)
             group["errors"].append(error)
+            if drain.segment(times[i]) == drain.segment(time):
+                hits.append((obj, times[i]))
+                samples.append((drain.elapsed(times[i]), error))
+                hit_errors[times[i], clicks[i][3]] = error
         else:
-            unmatched.append((time, x, y, previous, group))
+            unmatched.append((time, x, y, previous, group, pos))
         previous = x, y
     distances = []
     under = over = taps = 0
     candidates = []
-    for time, x, y, previous, group in unmatched:
+    for time, x, y, previous, group, pos in unmatched:
         # A press matched to the next head cannot also explain this miss.
         index = min(
             (
@@ -132,7 +125,7 @@ def timing(objects, clicks, rate, window, cs, miss_count):
             key=lambda i: abs(times[i] - time),
             default=None,
         )
-        candidates.append((index, x, y, previous, group, time))
+        candidates.append((index, x, y, previous, group, time, pos))
         if index is not None:
             used.add(index)
     # Do not attribute every unmatched head to a miss: stacks can shift their positions.
@@ -144,13 +137,30 @@ def timing(objects, clicks, rate, window, cs, miss_count):
         ),
         reverse=True,
     )
-    for i, x, y, previous, group, time in candidates[:miss_count]:
+    events = []
+    for i, x, y, previous, group, time, pos in candidates[:miss_count]:
+        tap = clicks[i] if i is not None else None
+        if tap is None:
+            # An in-circle press already consumed by a nearby head suggests notelock.
+            tap = min(
+                (
+                    clicks[j]
+                    for j in range(
+                        bisect_left(times, time - window),
+                        bisect_right(times, time + window),
+                    )
+                    if math.hypot(clicks[j][1] - x, clicks[j][2] - y) <= radius
+                ),
+                key=lambda p: abs(p[0] - time),
+                default=None,
+            )
+        events.append(fx.miss(objects, pos, tap, cursor, drain, radius))
         group["misses"] += 1
         group.setdefault("miss_events", []).append((time, i is not None))
         if i is None:
             taps += 1
             continue
-        _, cx, cy = clicks[i]
+        _, cx, cy, _ = clicks[i]
         distances.append(math.hypot(cx - x, cy - y))
         if previous:
             projection = (cx - x) * (x - previous[0]) + (cy - y) * (y - previous[1])
@@ -173,6 +183,10 @@ def timing(objects, clicks, rate, window, cs, miss_count):
         misses_mid_q=segments[1]["misses"],
         misses_late_q=segments[2]["misses"],
         segments=json.dumps(segments),
+        **fx.summarize(events),
+        **fx.tapping(objects, clicks, drain, hit_errors),
+        **fx.movement(objects, cursor, drain, radius, hits),
+        **fx.consistency(sorted(samples), drain),
     )
 
 
@@ -227,15 +241,25 @@ def analyse(row, raw, stream):
         and not row["count_miss"],
     )
     if row["manual"]:
-        clicks = list(presses(stream, row["md5_hash"]))
-        objects = list(heads(raw, any(m["acronym"] == "HR" for m in mods)))
-        if not row["passed"]:
-            objects = objects[: settings["passed_objects"]]
+        objects, blocks = fx.chart(
+            raw,
+            any(m["acronym"] == "HR" for m in mods),
+            settings.get("passed_objects"),
+            beatmap.slider_multiplier,
+        )
+        drain = fx.Drain(objects, blocks, attrs.clock_rate)
+        path, clicks = [], []
+        for t, x, y, pressed in frames(stream, row["md5_hash"]):
+            path.append((t, x, y))
+            for key in (1, 2):
+                if pressed & key:
+                    clicks.append((t, x, y, key))
         result.update(
             timing(
                 objects,
                 clicks,
-                attrs.clock_rate,
+                drain,
+                fx.Cursor(path),
                 attrs.od_meh_hit_window * attrs.clock_rate,
                 attrs.cs,
                 row["count_miss"],
@@ -246,7 +270,8 @@ def analyse(row, raw, stream):
 
 def backfill(db, data):
     rows = db.execute("""SELECT s.*,b.osu_file_hash,b.bpm FROM scores s JOIN beatmaps b USING(md5_hash)
-        LEFT JOIN replay_analysis a USING(score_key) WHERE a.score_key IS NULL AND replay_file_hash IS NOT NULL
+        LEFT JOIN replay_analysis a USING(score_key)
+        WHERE (a.score_key IS NULL OR (s.manual AND a.drain_time_s IS NULL)) AND replay_file_hash IS NOT NULL
         ORDER BY played_at DESC""").fetchall()
     for row in rows:
         try:
@@ -254,7 +279,13 @@ def backfill(db, data):
             with asset(data, row["replay_file_hash"]).open("rb") as stream:
                 result = analyse(row, raw, stream)
             with db:
+                events = result.pop("miss_events", [])
                 save(db, "replay_analysis", result)
+                db.execute(
+                    "DELETE FROM miss_events WHERE score_key=?", (row["score_key"],)
+                )
+                for event in events:
+                    save(db, "miss_events", dict(score_key=row["score_key"], **event))
         except (
             ValueError,
             FileNotFoundError,

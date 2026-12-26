@@ -1,6 +1,7 @@
 import json
 from collections import Counter, defaultdict
-from statistics import fmean, median
+from datetime import datetime
+from statistics import fmean, median, pstdev
 
 from .sensor_report import sensor_lines
 
@@ -76,6 +77,49 @@ def groups(rows, key, width):
     return sorted(buckets.items())
 
 
+def forensic_lines(rows, limit=None, title=None):
+    def number(value):
+        return "n/a" if value is None else f"{value:.2f}"
+
+    plays = [
+        r
+        for r in rows
+        if r["manual"]
+        and r["drain_time_s"] is not None
+        and (not title or title.casefold() in r["label"].casefold())
+    ]
+    if not plays:
+        return ["No matching manual replays with forensic data."]
+    lines = ["## Replay forensics", ""]
+    history = defaultdict(list)
+    for r in plays:
+        history[
+            r["user_id"], r["md5_hash"], r["effective_rate"], r["effective_cs"]
+        ].append(r)
+    for r in plays[:limit]:
+        stamp = datetime.fromisoformat(r["played_at"]).strftime("%d/%m/%Y %H:%M:%S")
+        lines.extend(
+            [
+                f"### {r['label']} · {mods_text(r)} · {stamp} UTC",
+                f"- Estimated misses: Aim left early {r['aim_left_early_misses']} · Tap early {r['tap_early_misses']} · Edge-graze BS <=8px {r['edge_graze_misses']} · True spatial {r['spatial_misses']} · Cascades {r['cascade_misses']} misses · Isolated {r['isolated_misses']}",
+                f"- Active {r['drain_time_s']:.1f} s · {r['wasted_taps']}/{r['active_taps']} wasted taps ({r['wasted_tap_pct']:.1f}%) · {r['mash_burst_count']} mash bursts · {r['doubletap_count']} double taps · Gallop {number(r['osr_gallop_ratio'])}",
+                f"- Path ratio {r['cursor_path_ratio']:.2f} · {r['wasted_cursor_px']:.0f} wasted px · Dwell {number(r['mean_circle_dwell_ms'])} ms",
+                f"- UR {number(r['ur'])} · Rolling UR SD {number(r['window_ur_std'])} · Late/early UR {number(r['late_early_ur_ratio'])}",
+            ]
+        )
+        group = history.pop(
+            (r["user_id"], r["md5_hash"], r["effective_rate"], r["effective_cs"]), []
+        )
+        if len(group) > 1:
+            urs = [p["ur"] for p in group if p["ur"] is not None]
+            spread = number(pstdev(urs)) if len(urs) > 1 else "n/a"
+            lines.append(
+                f"- Same map, rate and CS: {len(group)} plays · UR SD {spread} · Misses SD {pstdev(p['count_miss'] for p in group):.2f}"
+            )
+        lines.append("")
+    return lines
+
+
 def report(db, user, since, rotation, detail, session=None):
     rows = sample(db, user, since)
     attempts = db.execute(
@@ -105,6 +149,8 @@ def report(db, user, since, rotation, detail, session=None):
             lines.append(
                 f"- {r['label']} · {mods_text(r)} · {r['accuracy']:.2%} · {r['count_miss']} misses"
             )
+    if detail:
+        lines.extend(forensic_lines(manual))
     measured = [r for r in rows if r["manual"] and r["ur"] is not None]
     if not measured:
         return "\n".join(lines + ["No manual replays with measured timing."])
