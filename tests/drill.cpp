@@ -7,12 +7,13 @@ using namespace drill;
 int main(int argc, char **argv) {
     const Section section{"jump", "", 58000, 88000, 1, 4, 1.35f, 1.50f, .05f};
     const Section stamina{"stream", "", 0, 50000, 3, 10, 1.35f, 1.50f, .05f, 1, 1, .97f};
+    const Section strict{"target", "", 0, 25000, 2, 6, 1.35f, 1.50f, .05f, 0, 0, .96f};
     if(argc > 1) {
         float speed = section.initial;
         for(char c : std::string(argv[1])) {
             auto progress = argc > 2
-                ? advance(stamina, speed, 0, c == 'g' ? 2 : 0, c == 'd' ? 2 : 0,
-                          c == 'a' ? .94f : c == 'r' ? .96f : .97f)
+                ? advance(strict, speed, 0, c == 'g', c == 'd',
+                          c == 'a' ? .93f : c == 'r' ? .95f : .96f)
                 : advance(section, speed, c - '0', 0, 0, 1.f);
             if(progress.result == Result::Cleared) {
                 std::puts("clear");
@@ -42,6 +43,9 @@ int main(int argc, char **argv) {
         return advance(stamina, 1.35f, 0, stream.gallops, stream.doubles, 1.f).result;
     };
     assert(play(0, 8) == Result::Up);
+    assert(stream.gallopWindows == 4);
+    assert(advance(strict, 1.50f, 0, stream.gallops, 0, 1.f).result == Result::Down);
+    assert(advance(strict, 1.50f, 0, 0, 1, 1.f).result == Result::Down);
     assert(play(20, 28) == Result::Down);
     Attempt rhythm;
     auto tap = [&](int ms, bool right) { return rhythm.press({{ms, {0, 0}}, ms, right}); };

@@ -222,7 +222,7 @@
 +        const auto [result, rate] = advance(s, speed, misses, attempt.gallops, attempt.doubles, acc);
 +        log << fmt::format(R"({{"ts":{},"drill_id":"{}","md5":"{}","zone":{},"acc":{},"speed":{},"misses":{},"aim_left_early":{},"tap_early":{},"gallop_events":{},"doubletap_events":{},"result":"{}"}})",
 +                           Timing::getUnixTimeMS(), s.id, s.md5, s.zone, acc, speed, misses, attempt.left, attempt.early,
-+                           attempt.gallops, attempt.doubles, results[static_cast<size_t>(result)]) << std::endl;
++                           attempt.gallopWindows, attempt.doubles, results[static_cast<size_t>(result)]) << std::endl;
 +        game.quitTestHere();
 +        if(!log) return error("Cannot write drill attempt.");
 +        speed = rate;

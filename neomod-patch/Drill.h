@@ -12,7 +12,7 @@ struct Section {
     std::string id, md5;
     int start, end, pass, drop;
     float initial, target, step;
-    int max_gallops = 0, max_doubles = 0;
+    std::optional<int> max_gallops{}, max_doubles{};
     float min_acc = 0.f;
     bool hidden = true;
     int zone = 0;
@@ -25,8 +25,8 @@ struct Progress {
 };
 inline Progress advance(const Section &s, float speed, int misses, int gallops, int doubles, float acc) {
     constexpr float tolerance = .001f, accuracyDrop = .02f;
-    if(misses >= s.drop || (s.max_gallops > 0 && gallops > s.max_gallops) ||
-       (s.max_doubles > 0 && doubles > s.max_doubles) || acc < std::nextafter(s.min_acc - accuracyDrop, 0.f))
+    if(misses >= s.drop || (s.max_gallops && gallops > *s.max_gallops) ||
+       (s.max_doubles && doubles > *s.max_doubles) || acc < std::nextafter(s.min_acc - accuracyDrop, 0.f))
         return {Result::Down, std::max(1.f, speed - s.step)};
     if(acc < s.min_acc) return {Result::Repeat, speed};
     if(misses <= s.pass) {
@@ -66,8 +66,8 @@ struct Attempt {
     static constexpr int retainedMs = historyMs + 2 * fastMs;
     std::array<Sample, retainedMs> cursor{};
     std::array<Tap, 9> taps{};
-    size_t samples{}, presses{};
-    int left{}, early{}, gallops{}, doubles{};
+    size_t samples{}, presses{}, lastGallop{};
+    int left{}, early{}, gallops{}, gallopWindows{}, doubles{};
 
     void sample(Sample s) {
         if(samples && cursor[(samples - 1) % cursor.size()].ms == s.ms) --samples;
@@ -91,7 +91,12 @@ struct Attempt {
         // Five gaps give three intervals on one hand, two on the other. Compare means.
         const double a = odd / 2., b = even / 3.;
         if(std::max(a, b) <= uneven * std::min(a, b)) return Habit::None;
-        ++gallops;
+        ++gallopWindows;
+        // One late tap can unbalance every overlapping window containing it.
+        if(presses - lastGallop >= run) {
+            ++gallops;
+            lastGallop = presses;
+        }
         return Habit::Gallop;
     }
     std::optional<Ghost> miss(int note, double window, Point center, float radius, Sample now) {
