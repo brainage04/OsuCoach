@@ -33,6 +33,16 @@ int main(int argc, char **argv) {
     assert(advance(stamina, 1.50f, 0, 0, 0, .95f).result == Result::Repeat);
     assert(advance(stamina, 1.50f, 0, 0, 0, .949f).result == Result::Down);
     assert(advance(stamina, 1.50f, 10, 0, 0, .96f).result == Result::Down);
+    Attempt stream;
+    auto play = [&](int first, int late) {
+        for(int i = first; i < first + 20; ++i) {
+            const int ms = i * 69 + (i == late ? 20 : 0);
+            stream.press({{ms, {0, 0}}, ms, bool(i % 2)});
+        }
+        return advance(stamina, 1.35f, 0, stream.gallops, stream.doubles, 1.f).result;
+    };
+    assert(play(0, 8) == Result::Up);
+    assert(play(20, 28) == Result::Down);
     Attempt rhythm;
     auto tap = [&](int ms, bool right) { return rhythm.press({{ms, {0, 0}}, ms, right}); };
     assert(tap(0, false) == Habit::None);
