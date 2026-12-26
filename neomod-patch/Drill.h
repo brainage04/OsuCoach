@@ -98,7 +98,10 @@ struct Attempt {
         // The even gaps end on the newest tap's hand. The sign tracks which hand is slower.
         const bool rightSlower = b > a ? t.right : !t.right;
         handStreak = rightSlower ? std::max(0, prior) + 1 : std::min(0, prior) - 1;
-        if(std::abs(handStreak) == episodeWindows) ++gallops;
+        if(std::abs(handStreak) == episodeWindows) {
+            ++gallops;
+            handStreak = 0;
+        }
         return Habit::Gallop;
     }
     std::optional<Ghost> miss(int note, double window, Point center, float radius, Sample now) {
