@@ -68,11 +68,13 @@ int main(int argc, char **argv) {
         const int ms = i * 56 + (i % 2) * 10;
         uneven.press({{ms, {0, 0}}, ms, bool(i % 2)});
     }
-    assert(uneven.gallops == 1);
+    assert(uneven.gallops == 2);
+    assert(advance(stamina, 1.50f, 0, uneven.gallops, 0, 1.f).result == Result::Down);
     for(int i = 0; i < 32; ++i) {
         const int ms = 4000 + i * 56 - (i % 2) * 10;
         uneven.press({{ms, {0, 0}}, ms, bool(i % 2)});
     }
+    assert(uneven.gallops == 3);
     assert(advance(stamina, 1.35f, 0, uneven.gallops, 0, 1.f).result == Result::Down);
     Attempt rhythm;
     auto tap = [&](int ms, bool right) { return rhythm.press({{ms, {0, 0}}, ms, right}); };
