@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .coach import MODES, report, suggest
 from .logs import ingest_logs
-from .realm import ingest_realm, running, sync
+from .realm import SnapshotChanged, ingest_realm, running, sync
 from .replay import backfill
 from .store import connect
 
@@ -40,7 +40,13 @@ def watch(db, data, user):
             or (previous and not active)
             or (active and time.monotonic() >= due)
         ):
-            collect(db, data, user)
+            try:
+                collect(db, data, user)
+            except SnapshotChanged as error:
+                print(error, file=sys.stderr)
+                previous = None
+                time.sleep(POLL_SECONDS)
+                continue
             due = time.monotonic() + SNAPSHOT_SECONDS
         previous = active
         time.sleep(POLL_SECONDS)

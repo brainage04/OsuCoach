@@ -33,7 +33,7 @@ python.buildPythonApplication {
   build-system = [ python.setuptools ];
   dependencies = [ rosu ];
   nativeBuildInputs = [ dotnetCorePackages.sdk_10_0 ];
-  nativeCheckInputs = [ python.pytestCheckHook ];
+  nativeCheckInputs = [ python.pytestCheckHook procps ];
   GAME = game;
   postBuild = ''
     export DOTNET_CLI_HOME=$TMPDIR

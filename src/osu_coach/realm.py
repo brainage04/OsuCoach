@@ -128,6 +128,10 @@ def score_fields(row, b):
     )
 
 
+class SnapshotChanged(RuntimeError):
+    pass
+
+
 def ingest_realm(db, data):
     live = data / "client.realm"
     with tempfile.TemporaryDirectory() as folder:
@@ -135,7 +139,7 @@ def ingest_realm(db, data):
         before = live.stat()
         shutil.copyfile(live, snapshot)
         if live.stat().st_ctime_ns != before.st_ctime_ns:
-            raise RuntimeError("Realm changed during snapshot")
+            raise SnapshotChanged("Realm changed during snapshot")
         result = subprocess.run(bridge(snapshot), stdout=subprocess.PIPE, check=True)
     with db:
         db.execute("UPDATE beatmaps SET available=0")
