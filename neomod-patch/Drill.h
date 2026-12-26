@@ -12,6 +12,10 @@ struct Section {
     std::string id, md5;
     int start, end, pass, drop;
     float initial, target, step;
+    std::optional<int> max_gallops{}, max_doubles{};
+    float min_acc = 0.f;
+    bool hidden = true;
+    int zone = 0;
 };
 
 enum class Result { Up, Repeat, Down, Cleared };
@@ -19,13 +23,16 @@ struct Progress {
     Result result;
     float speed;
 };
-inline Progress advance(const Section &s, float speed, int misses) {
-    constexpr float tolerance = .001f;
+inline Progress advance(const Section &s, float speed, int misses, int gallops, int doubles, float acc) {
+    constexpr float tolerance = .001f, accuracyDrop = .02f;
+    if(misses >= s.drop || (s.max_gallops && gallops > *s.max_gallops) ||
+       (s.max_doubles && doubles > *s.max_doubles) || acc < std::nextafter(s.min_acc - accuracyDrop, 0.f))
+        return {Result::Down, std::max(1.f, speed - s.step)};
+    if(acc < s.min_acc) return {Result::Repeat, speed};
     if(misses <= s.pass) {
         if(speed + tolerance >= s.target) return {Result::Cleared, speed};
         return {Result::Up, std::min(s.target, speed + s.step)};
     }
-    if(misses >= s.drop) return {Result::Down, std::max(1.f, speed - s.step)};
     return {Result::Repeat, speed};
 }
 
@@ -55,12 +62,13 @@ struct Attempt {
     static constexpr int historyMs = 120, earliest = 80, latest = 10;
     static constexpr int fastMs = 120, doubleMs = 20, run = 6;
     static constexpr double uneven = 1.20;
+    static constexpr int episodeTaps = 32, episodeWindows = episodeTaps - run + 1;
     // A circle times out after its tap. Keep the lookback for taps still awaiting judgement.
     static constexpr int retainedMs = historyMs + 2 * fastMs;
     std::array<Sample, retainedMs> cursor{};
     std::array<Tap, 9> taps{};
     size_t samples{}, presses{};
-    int left{}, early{}, gallops{}, doubles{};
+    int left{}, early{}, gallops{}, gallopWindows{}, doubles{}, handStreak{};
 
     void sample(Sample s) {
         if(samples && cursor[(samples - 1) % cursor.size()].ms == s.ms) --samples;
@@ -69,6 +77,8 @@ struct Attempt {
     const Tap &previous(size_t n) const { return taps[(presses - 1 - n) % taps.size()]; }
     Habit press(Tap t) {
         taps[presses++ % taps.size()] = t;
+        const int prior = handStreak;
+        handStreak = 0;
         if(presses >= 2 && previous(1).right != t.right && t.ms - previous(1).ms < doubleMs) {
             ++doubles;
             return Habit::Double;
@@ -84,7 +94,14 @@ struct Attempt {
         // Five gaps give three intervals on one hand, two on the other. Compare means.
         const double a = odd / 2., b = even / 3.;
         if(std::max(a, b) <= uneven * std::min(a, b)) return Habit::None;
-        ++gallops;
+        ++gallopWindows;
+        // The even gaps end on the newest tap's hand. The sign tracks which hand is slower.
+        const bool rightSlower = b > a ? t.right : !t.right;
+        handStreak = rightSlower ? std::max(0, prior) + 1 : std::min(0, prior) - 1;
+        if(std::abs(handStreak) == episodeWindows) {
+            ++gallops;
+            handStreak = 0;
+        }
         return Habit::Gallop;
     }
     std::optional<Ghost> miss(int note, double window, Point center, float radius, Sample now) {

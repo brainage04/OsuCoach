@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .coach import MODES, forensic_lines, report, sample, suggest
-from .drills import generate, ingest_drills
+from .drills import DEFAULT_BPM, generate, ingest_drills
 from .logs import ingest_logs
 from .realm import SnapshotChanged, ingest_realm, running, sync
 from .replay import backfill
@@ -88,7 +88,9 @@ def main():
         "suggest",
         "sync-collection",
     ):
-        cmd = commands.add_parser(action)
+        cmd = commands.add_parser(
+            action, aliases=["drill"] if action == "drills" else []
+        )
         cmd.add_argument(
             "--data-dir",
             type=Path,
@@ -125,6 +127,15 @@ def main():
                 "--out", type=Path, default=share / "osu-coach/drills.json"
             )
             cmd.add_argument("--count", type=positive, default=8)
+            mode = cmd.add_mutually_exclusive_group()
+            mode.add_argument(
+                "--mode", choices=("weakspots", "stamina"), default="weakspots"
+            )
+            mode.add_argument(
+                "--stamina", dest="mode", action="store_const", const="stamina"
+            )
+            cmd.add_argument("--target-bpm", type=positive, default=DEFAULT_BPM)
+            cmd.add_argument("--mods", choices=("HD", "NM"), default="HD")
         if action == "forensics":
             selection = cmd.add_mutually_exclusive_group()
             selection.add_argument(
@@ -164,8 +175,17 @@ def main():
         data = args.data_dir
         user = args.user_id
         drill_log = share / "osu-coach/drills.jsonl"
-        if args.action == "drills":
-            count = generate(db, data, user, args.count, args.out)
+        if args.action in ("drill", "drills"):
+            count = generate(
+                db,
+                data,
+                user,
+                args.count,
+                args.out,
+                args.mode,
+                args.target_bpm,
+                args.mods,
+            )
             print(f"Wrote {count} drills to {args.out}")
         elif args.action == "ingest-drills":
             ingest_drills(db, drill_log)

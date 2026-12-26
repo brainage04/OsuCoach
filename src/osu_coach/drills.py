@@ -2,6 +2,7 @@ import json
 import re
 import tempfile
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
 
@@ -117,7 +118,7 @@ def section_start(data, row, start, focus):
     return None
 
 
-def generate(db, data, user, count, out):
+def weakspots(db, data, user, count):
     ranked = sorted(candidates(db, user), key=lambda x: x[0], reverse=True)
     groups = {AIM: [], STREAM: []}
     seen = set()
@@ -138,7 +139,6 @@ def generate(db, data, user, count, out):
                 focus=focus,
                 start_ms=start,
                 end_ms=start + WINDOW_MS,
-                mods=["HD"],
                 start_speed=START[focus],
                 target_speed=TARGET,
                 step=0.05,
@@ -151,6 +151,146 @@ def generate(db, data, user, count, out):
         raise ValueError(
             "No matching drill sections. Run osu-coach ingest after playing standard maps."
         )
+    return drills
+
+
+DEFAULT_BPM = 270
+QUARTER_ROUNDING_MS = 1.5
+
+
+@dataclass(frozen=True)
+class Zone:
+    low: float
+    high: float
+    start: float
+    goal: float
+    notes: int
+    duration: int
+    accuracy: float
+    gallops: int
+    passed: int
+    drop: int
+
+
+def stream_runs(objects, tempos):
+    point = first = 0
+    for i, (a, b) in enumerate(pairwise(objects)):
+        while point + 1 < len(tempos) and tempos[point + 1][0] <= a.time:
+            if i > first:
+                yield objects[first].time, a.time, i - first + 1, tempos[point][1]
+                first = i
+            point += 1
+        beat = tempos[point][1]
+        if (
+            a.kind == b.kind == "circle"
+            and b.index == a.index + 1
+            and abs(b.time - a.time - beat / 4) <= QUARTER_ROUNDING_MS
+            and (point + 1 == len(tempos) or tempos[point + 1][0] >= b.time)
+        ):
+            continue
+        if i > first:
+            yield objects[first].time, a.time, i - first + 1, beat
+        first = i + 1
+    if first < len(objects) - 1:
+        yield objects[first].time, objects[-1].time, len(objects) - first, beat
+
+
+def stamina(db, data, count, target_bpm):
+    if not 7 <= count <= 10:
+        raise ValueError("Stamina practice needs 7 to 10 sections")
+    scale = target_bpm / DEFAULT_BPM
+    zones = (
+        Zone(190, 225, 216, 228, 32, 50_000, 0.97, 1, 3, 10),
+        Zone(200, 245, 240, 258, 24, 40_000, 0.96, 0, 3, 8),
+        Zone(DEFAULT_BPM / TARGET, 272, DEFAULT_BPM, 282, 16, 25_000, 0.96, 0, 2, 6),
+    )
+    sizes = (2 + (count >= 9), 3 + (count >= 8), 2 + (count >= 10))
+    ranked = [[] for _ in zones]
+    rows = db.execute(
+        """SELECT md5_hash,osu_file_hash,title,version FROM beatmaps
+           WHERE available=1 AND ar>=9 ORDER BY md5_hash"""
+    )
+    for row in rows:
+        raw = asset(data, row["osu_file_hash"]).read_bytes()
+        tempos = []
+        for line in raw.partition(b"[TimingPoints]")[2].split(b"[", 1)[0].splitlines():
+            if not line.strip() or line.lstrip().startswith(b"//"):
+                continue
+            offset, length, *_ = line.split(b",")
+            beat = float(length)
+            if beat > 0 and (not tempos or tempos[-1][1] != beat):
+                tempos.append((float(offset), beat))
+        if not any(
+            zones[-1].low * scale <= round(60_000 / beat, 3) <= zones[-1].high * scale
+            for _, beat in tempos
+        ):
+            continue
+        beatmap = rosu.Beatmap(bytes=raw)
+        if beatmap.mode != rosu.GameMode.Osu or not beatmap.n_circles:
+            continue
+        objects, _ = chart(raw, False, None, beatmap.slider_multiplier)
+        window = rosu.BeatmapAttributesBuilder(od=beatmap.od).build().od_meh_hit_window
+        last = int(objects[-1].end + window) + 1
+        best = {}
+        for left, right, notes, beat in stream_runs(objects, tempos):
+            if notes < zones[-1].notes:
+                continue
+            bpm = round(60_000 / beat, 3)
+            for i, zone in enumerate(zones):
+                if (
+                    notes < zone.notes
+                    or not zone.low * scale <= bpm <= zone.high * scale
+                ):
+                    continue
+                if last < zone.duration:
+                    continue
+                center = round((left + right - zone.duration) / 2)
+                start = max(0, min(center, last - zone.duration))
+                density = min(1, (right - left) / zone.duration)
+                if i not in best or density > best[i][0]:
+                    best[i] = (density, start, bpm)
+        for i, (density, start, bpm) in best.items():
+            ranked[i].append((density, row, start, bpm))
+
+    drills = []
+    for i, (zone, size, choices) in enumerate(zip(zones, sizes, ranked), 1):
+        if len(choices) < size:
+            raise ValueError(f"Zone {i} needs {size} stream maps, found {len(choices)}")
+        focus = f"stamina_z{i}"
+        choices.sort(key=lambda c: c[0], reverse=True)
+        for _, row, start, bpm in choices[:size]:
+            key = row["md5_hash"]
+            drills.append(
+                dict(
+                    id=f"{key}-{start}-{focus}",
+                    md5=key,
+                    title=row["title"],
+                    diff=row["version"],
+                    focus=focus,
+                    start_ms=start,
+                    end_ms=start + zone.duration,
+                    base_bpm=bpm,
+                    target_bpm=target_bpm,
+                    start_speed=min(TARGET, max(1, zone.start * scale / bpm)),
+                    target_speed=min(TARGET, zone.goal * scale / bpm),
+                    step=0.05,
+                    min_acc=zone.accuracy,
+                    max_gallops=zone.gallops,
+                    max_doubles=0,
+                    pass_max_misses=zone.passed,
+                    drop_min_misses=zone.drop,
+                )
+            )
+    return drills
+
+
+def generate(db, data, user, count, out, mode, target_bpm, mods):
+    if mode == "stamina":
+        drills = stamina(db, data, count, target_bpm)
+    else:
+        drills = weakspots(db, data, user, count)
+    for drill in drills:
+        drill["mods"] = ["HD"] if mods == "HD" else []
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as folder:
         tmp = Path(folder) / "queue"

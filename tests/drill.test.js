@@ -31,3 +31,21 @@ propTest('drill speed follows consecutive attempts until the target clears',
     }
     expect(run.stdout.toString().trim().split('\n')).toEqual(expected);
   }));
+
+propTest('gallops, doubles and low accuracy override a zero-miss pass',
+  property(gen.array(gen.constantFrom('g', 'd', 'a', 'r', 'p'), {minLength: 12, maxLength: 60}), attempts => {
+    const run = Bun.spawnSync([binary, attempts.join(''), 'stamina']);
+    expect(run.exitCode).toBe(0);
+    let percent = 135;
+    const expected = [];
+    for (const attempt of attempts) {
+      if (attempt === 'p' && percent === 150) {
+        expected.push('clear');
+        break;
+      }
+      if (attempt === 'p') percent += 5;
+      if ('gda'.includes(attempt)) percent = Math.max(100, percent - 5);
+      expected.push((percent / 100).toFixed(2));
+    }
+    expect(run.stdout.toString().trim().split('\n')).toEqual(expected);
+  }));
