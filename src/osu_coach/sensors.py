@@ -19,7 +19,7 @@ from .store import save
 POLL = 0.1
 MAX_AGE = 2
 STOP_TIMEOUT = 1
-SEEK = re.compile(r"GameplayClockContainer seeking to (-?\d+)")
+SEEK = re.compile(r"GameplayClockContainer seeking to (-?\d+(?:\.\d+)?)")
 SCREEN = re.compile(
     r"OsuScreenStack#\d+\(depth:\d+\) ((?:entered|exit from|suspended) Solo(?:Player|ResultsScreen))#\d+"
 )
@@ -229,7 +229,7 @@ class LivePlayer:
         ):
             self.__init__()
         elif match := SEEK.search(line):
-            self.clock = [*self.clock, (self.position(now), int(match[1]))]
+            self.clock = [*self.clock, (self.position(now), float(match[1]))]
         elif "StartGameplayClock" in line and self.key is None:
             self.key = key
             self.started = now
