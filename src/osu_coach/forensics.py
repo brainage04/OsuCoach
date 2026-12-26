@@ -270,7 +270,8 @@ def tapping(objects, taps, drain, errors):
             raise ValueError("Hit object inside a break or spinner")
         notes[part].append(obj.time)
     for t, _, _, key in taps:
-        part = drain.segment(t)
+        hit = errors.get((t, key))
+        part = hit[0] if hit else drain.segment(t)
         if part is not None:
             presses[part].append((t, key))
     ratios, bursts = [], []
@@ -308,16 +309,16 @@ def tapping(objects, taps, drain, errors):
                 start += 1
             for left in range(start, j - MASH_MIN + 2):
                 count = j - left + 1
-                chart_count = nearest[j] - nearest[left] + 1
+                local = [
+                    errors[group[k]][1]
+                    for k in range(left, j + 1)
+                    if group[k] in errors
+                ]
+                # An edge tap can be closer to its neighbor than to the head it hit.
+                chart_count = max(len(local), nearest[j] - nearest[left] + 1)
                 fast = count > MASH_RATE * chart_count
-                if not fast:
-                    local = [
-                        errors[group[k]]
-                        for k in range(left, j + 1)
-                        if group[k] in errors
-                    ]
-                    if len(local) < 2 or _std(local) <= CHAOS_MS:
-                        continue
+                if not fast and (len(local) < 2 or _std(local) <= CHAOS_MS):
+                    continue
                 if windows and left <= windows[-1][1]:
                     windows[-1][1] = j
                 else:

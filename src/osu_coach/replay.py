@@ -101,10 +101,12 @@ def timing(objects, clicks, drain, cursor, window, cs, miss_count):
             error = (times[i] - time) / rate
             errors.append(error)
             group["errors"].append(error)
-            if drain.segment(times[i]) == drain.segment(time):
-                hits.append((obj, times[i]))
-                samples.append((drain.elapsed(times[i]), error))
-                hit_errors[times[i], clicks[i][3]] = error
+            part = drain.segment(time)
+            if part is not None:
+                active_time = min(drain.ends[part], max(drain.starts[part], times[i]))
+                hits.append((obj, active_time))
+                samples.append((drain.elapsed(active_time), error))
+                hit_errors[times[i], clicks[i][3]] = (part, error)
         else:
             unmatched.append((time, x, y, previous, group, pos))
         previous = x, y
@@ -251,6 +253,8 @@ def analyse(row, raw, stream):
         path, clicks = [], []
         for t, x, y, pressed in frames(stream, row["md5_hash"]):
             path.append((t, x, y))
+            if not pressed or any(start <= t < end for start, end in blocks):
+                continue
             for key in (1, 2):
                 if pressed & key:
                     clicks.append((t, x, y, key))
