@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS miss_events(
     spacing_px REAL, turn_angle_deg REAL, pattern_kind TEXT, min_cursor_d_px REAL,
     min_cursor_dt_ms REAL, tap_dt_ms REAL, tap_d_px REAL, cause TEXT, direction TEXT,
     cascade_id INTEGER, cascade_len INTEGER, PRIMARY KEY(score_key,object_index));
+CREATE TABLE IF NOT EXISTS drill_attempts(
+    ts INTEGER, drill_id TEXT, md5 TEXT NOT NULL, speed REAL NOT NULL, misses INTEGER NOT NULL,
+    aim_left_early INTEGER NOT NULL, tap_early INTEGER NOT NULL, gallop_events INTEGER NOT NULL,
+    doubletap_events INTEGER NOT NULL, result TEXT NOT NULL, PRIMARY KEY(ts,drill_id));
 CREATE INDEX IF NOT EXISTS played ON scores(played_at);
 CREATE INDEX IF NOT EXISTS attempts ON play_attempts(start_ts);
 CREATE TABLE IF NOT EXISTS sensor_analysis(

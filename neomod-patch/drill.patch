@@ -1,0 +1,410 @@
+--- a/src/App/Neomod/BeatmapInterface.cpp
++++ b/src/App/Neomod/BeatmapInterface.cpp
+@@ -470,11 +470,18 @@
+     return true;
+ }
+ 
+-bool BeatmapInterface::test(i32 startMS) {
++bool BeatmapInterface::test(i32 startMS, std::optional<float> drillSpeed) {
+     this->iTestStartMS = this->iTestEndMS = startMS;
+-
+-    // without the player's mods
+-    if(!this->startWithMods(PlayKind::TEST, Replay::Mods{})) return false;
++    Replay::Mods mods{};
++    this->drillLeadMS = 0;
++    if(drillSpeed) {
++        constexpr int leadMS = 1500;
++        mods.flags = ModFlags::Hidden | ModFlags::NoFail | ModFlags::ScoreV2;
++        mods.notelock_type = 0;
++        mods.speed = *drillSpeed;
++        this->drillLeadMS = (i32)std::round(leadMS * mods.speed);
++    }
++    if(!this->startWithMods(PlayKind::TEST, mods)) return false;
+     RichPresence::onPlayStart();
+     return true;
+ }
+@@ -488,8 +495,9 @@
+ 
+ bool BeatmapInterface::startWithMods(PlayKind kind, const Replay::Mods &mods) {
+     this->kind = kind;
+-    Replay::Mods::begin_session(this->isWatching());
+-    Replay::Mods::use(mods, this->isWatching());
++    const bool withSettings = this->isWatching() || (kind == PlayKind::TEST && this->drillLeadMS);
++    Replay::Mods::begin_session(withSettings);
++    Replay::Mods::use(mods, withSettings);
+ 
+     if(this->start()) return true;
+     end_play_mod_session();
+@@ -747,10 +755,12 @@
+ 
+     // a test starts one approach time ahead of its start, so that what's there fades in fully, with what starts before
+     // it left out (see test())
+-    if(this->kind == PlayKind::TEST && !hitobjects.empty() && this->iTestStartMS > hitobjects.clickTimes.front() &&
++    if(this->kind == PlayKind::TEST && !hitobjects.empty() &&
++       (this->drillLeadMS || this->iTestStartMS > hitobjects.clickTimes.front()) &&
+        this->iTestStartMS <= hitobjects.clickTimes.back()) {
+         this->judge->reset(this->iTestStartMS - 1, true);
+-        const i32 test_start_ms = this->iTestStartMS - (i32)this->getApproachTime() -
++        const i32 lead = this->drillLeadMS ? this->drillLeadMS : (i32)this->getApproachTime();
++        const i32 test_start_ms = this->iTestStartMS - lead -
+                                   this->music.getOffset(this->beatmap, this->judge->getMapVersion());
+         this->music.setPosition(test_start_ms);
+         this->fCurMusicPos = test_start_ms;
+--- a/src/App/Neomod/BeatmapInterface.h
++++ b/src/App/Neomod/BeatmapInterface.h
+@@ -154,7 +154,7 @@
+     // plays the selected map from startMS (its time) to try it out: one approach time ahead of it with what starts
+     // before it left out (a normal start when that's nothing, or nothing starts after it), without mods; nothing fails
+     // and nothing is kept (score, replay). its end shows the screen it was started from again
+-    bool test(i32 startMS);
++    bool test(i32 startMS, std::optional<float> drillSpeed = {});
+     // ends a test with getTestEnd() at the play's time
+     void quitTestHere();
+     // where the last test ended: its start, or the time quitTestHere() ended it at
+@@ -292,6 +292,7 @@
+     void stopSpinnerSpinSound() override;
+     void playSpinnerBonusSound(neomod::DatabaseBeatmapTypes::HITSAMPLE_BITS samples) override;
+     void addTargetHit(f32 delta, f32 angle) override;
++    void onHitResult(i32 object, LiveHitResult hit, i32 delta, bool timed) override;
+     void onComboBreak() override;
+     void onExtraClick() override;
+     void onHealthGain(f64 healthBefore) override;
+@@ -405,6 +406,7 @@
+     vec2 vContinueCursorPoint{0.f};
+     MusicTrack &music;
+     PlayKind kind{PlayKind::PLAY};
++    i32 drillLeadMS{0};
+     i32 iTestStartMS{0};
+     i32 iTestEndMS{0};
+ 
+--- /dev/null
++++ b/src/App/Neomod/DrillSession.inc
+@@ -0,0 +1,232 @@
++#include "Drill.h"
++#include "LaunchArgs.h"
++#include "Timing.h"
++#include <fstream>
++#include <rapidjson/document.h>
++
++namespace drill {
++namespace {
++enum class Phase { Boot, Off, Indexing, Start, Playing };
++enum Cue { Left, Gallop, Double, Up, Down, Cleared };
++constexpr std::array clips{"left-early", "gallop", "doubletap", "level-up", "slow-down", "drill-cleared"};
++constexpr std::array results{"step_up", "repeat", "step_down", "cleared"};
++constexpr double bannerSeconds = 1.5, ghostSeconds = .8, cooldown = 3.;
++constexpr size_t digestLength = 32;
++
++std::optional<Section> parse(const rapidjson::Value &v) {
++    if(!v.IsObject()) return {};
++    for(auto name : {"id", "md5"})
++        if(!v.HasMember(name) || !v[name].IsString() || !v[name].GetStringLength()) return {};
++    for(auto name : {"start_ms", "end_ms", "pass_max_misses", "drop_min_misses"})
++        if(!v.HasMember(name) || !v[name].IsInt() || v[name].GetInt() < 0) return {};
++    for(auto name : {"start_speed", "target_speed", "step"})
++        if(!v.HasMember(name) || !v[name].IsNumber()) return {};
++    if(!v.HasMember("mods") || !v["mods"].IsArray() || v["mods"].Size() != 1 || v["mods"][0] != "HD") return {};
++    Section s{v["id"].GetString(), v["md5"].GetString(), v["start_ms"].GetInt(), v["end_ms"].GetInt(),
++              v["pass_max_misses"].GetInt(), v["drop_min_misses"].GetInt(), v["start_speed"].GetFloat(),
++              v["target_speed"].GetFloat(), v["step"].GetFloat()};
++    if(s.id.size() != v["id"].GetStringLength() || s.id.find_first_not_of(
++           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:-.") != std::string::npos ||
++       s.md5.size() != digestLength || s.md5.find_first_not_of("0123456789abcdef") != std::string::npos ||
++       s.start >= s.end || s.pass >= s.drop || s.initial < 1 || s.initial > s.target || s.target > 1.5f ||
++       s.step <= 0 || s.step > 1) return {};
++    return s;
++}
++
++Point point(vec2 p) { return {p.x, p.y}; }
++Sample cursor(BeatmapInterface &game) { return {(int64_t)Timing::getTicksMS(), point(game.getCursorPos())}; }
++
++struct Session {
++    Phase phase = Phase::Boot;
++    std::vector<Section> queue;
++    std::ofstream log;
++    size_t index{};
++    float speed{};
++    Attempt attempt;
++    bool voice{};
++    std::array<Sound *, clips.size()> sounds{};
++    double nextVoice{}, hideBanner{}, hideGhost{};
++    Ghost ghost{};
++    std::array<char, 96> message{};
++    std::string label;
++
++    void error(const std::string &text) {
++        debugLog("Drill: {}", text);
++        ui->getNotificationOverlay()->addToast(text, ToastClr::ERROR);
++        phase = Phase::Off;
++    }
++    void init() {
++        using namespace Mc::LaunchArgs;
++        phase = Phase::Off;
++        const auto path = has_arg(DRILL), output = has_arg(DRILL_LOG);
++        if(!path && !output) return;
++        if(!path || path->empty() || !output || output->empty()) return error("Specify --drill and --drill-log paths.");
++        std::ifstream file(*path);
++        if(!file) return error("Cannot read " + *path);
++        const std::string data{std::istreambuf_iterator<char>(file), {}};
++        rapidjson::Document doc;
++        doc.Parse(data.data(), data.size());
++        if(!doc.IsObject() || !doc.HasMember("version") || doc["version"] != 1 ||
++           !doc.HasMember("voice_callouts") || !doc["voice_callouts"].IsBool() ||
++           !doc.HasMember("drills") || !doc["drills"].IsArray() || doc["drills"].Empty())
++            return error("Invalid or empty drill queue: " + *path);
++        for(const auto &v : doc["drills"].GetArray()) {
++            auto s = parse(v);
++            if(!s) return error(fmt::format("Invalid drill {} in {}", queue.size() + 1, *path));
++            queue.push_back(std::move(*s));
++        }
++        log.open(*output, std::ios::app);
++        if(!log) return error("Cannot append to " + *output);
++        voice = doc["voice_callouts"].GetBool();
++        for(size_t i = 0; i < clips.size(); ++i) {
++            const auto wav = fmt::format("{}/drill/{}.wav", Mc::Paths::exe_dir(), clips[i]);
++            sounds[i] = resourceManager->loadSoundAbs(wav, "");
++            if(!sounds[i] || !sounds[i]->isReady()) return error("Cannot load " + wav);
++        }
++        phase = Phase::Indexing;
++        if(!db->isFinished() || db->isCancelled()) ui->getSongBrowser()->refreshBeatmaps(ui->getActiveScreen());
++    }
++    void call(Cue cue, const char *text) {
++        const double now = engine->getTime();
++        std::snprintf(message.data(), message.size(), "%s", text);
++        hideBanner = now + bannerSeconds;
++        if(voice && now >= nextVoice) {
++            soundEngine->play(sounds[cue], 0.f, 0.f, cv::volume_effects.getFloat());
++            nextVoice = now + cooldown;
++        }
++    }
++    void next() {
++        if(++index == queue.size()) {
++            phase = Phase::Off;
++            ui->getNotificationOverlay()->addToast("Practice complete", ToastClr::SUCCESS);
++        } else {
++            speed = queue[index].initial;
++            if(phase != Phase::Indexing) phase = Phase::Start;
++        }
++    }
++    bool key(KeyboardEvent &k) {
++        if(phase == Phase::Off || phase == Phase::Boot) return false;
++        if(!(k == KEY_ESCAPE || k == KEY_TAB || k == KEY_F8)) return false;
++        if(k.isRepeat()) return true;
++        if(k == KEY_F8) {
++            voice = !voice;
++            ui->getNotificationOverlay()->addToast(voice ? "Voice on" : "Voice off", ToastClr::INFO);
++        } else {
++            if(phase == Phase::Playing) osu->getMapInterface()->quitTestHere();
++            if(k == KEY_TAB) next();
++            else phase = Phase::Off;
++        }
++        return true;
++    }
++    void finish(BeatmapInterface &game) {
++        const auto &s = queue[index];
++        const int misses = osu->getScore()->getNumMisses();
++        const auto [result, rate] = advance(s, speed, misses);
++        log << fmt::format(R"({{"ts":{},"drill_id":"{}","md5":"{}","speed":{:.2f},"misses":{},"aim_left_early":{},"tap_early":{},"gallop_events":{},"doubletap_events":{},"result":"{}"}})",
++                           Timing::getUnixTimeMS(), s.id, s.md5, speed, misses, attempt.left, attempt.early,
++                           attempt.gallops, attempt.doubles, results[static_cast<size_t>(result)]) << std::endl;
++        game.quitTestHere();
++        if(!log) return error("Cannot write drill attempt.");
++        speed = rate;
++        phase = Phase::Start;
++        switch(result) {
++            case Result::Cleared: call(Cleared, "DRILL CLEARED - NEXT"); next(); break;
++            case Result::Up: call(Up, fmt::format("CLEAN -> {:.2f}x", speed).c_str()); break;
++            case Result::Down: call(Down, fmt::format("SLOWING DOWN -> {:.2f}x", speed).c_str()); break;
++            case Result::Repeat: hideBanner = 0; break;
++        }
++    }
++    void update() {
++        if(phase == Phase::Off) return;
++        if(phase == Phase::Boot) return init();
++        if(phase == Phase::Indexing) {
++            if(!db->isFinished()) return;
++            if(db->isCancelled()) return error("Song indexing canceled.");
++            speed = queue[index].initial;
++            phase = Phase::Start;
++        }
++        auto &game = *osu->getMapInterface();
++        const auto &s = queue[index];
++        if(phase == Phase::Start) {
++            if(osu->isInPlayMode()) return error("Exit gameplay to start a drill.");
++            auto *map = db->getBeatmapDifficulty(MD5Hash(s.md5.c_str()));
++            if(!map) return error("Drill map not installed: " + s.md5);
++            game.selectBeatmap(map);
++            attempt = {};
++            hideGhost = 0;
++            if(!game.test(s.start, speed)) return error("Cannot start drill " + s.id);
++            phase = Phase::Playing;
++            label = fmt::format("DRILL {}/{}   HD NF V2   {:.2f}x", index + 1, queue.size(), speed);
++            debugLog("{}: {} [{}..{}], notelock {}, scorev2 {}, speed {}", label, s.md5, s.start, s.end,
++                     game.getMods().notelock_type, game.getMods().has(ModFlags::ScoreV2), game.getSpeedMultiplier());
++            return;
++        }
++        if(!osu->isInPlayMode()) return error("Drill ended before the section finished.");
++        if(game.isPaused() || game.isWaiting()) return;
++        if(game.getJudgeMusicPos() >= s.end) return finish(game);
++        attempt.sample(cursor(game));
++    }
++    void press(BeatmapInterface &game, bool right, u64 timestamp) {
++        if(phase != Phase::Playing || game.isPaused() || game.isWaiting()) return;
++        const int pos = game.getJudgeMusicPos();
++        if(pos < queue[index].start || pos >= queue[index].end) return;
++        const Tap tap{{(int64_t)Timing::ticksNSToMS(timestamp), point(game.getCursorPos())}, pos, right};
++        switch(attempt.press(tap)) {
++            case Habit::Gallop: call(Gallop, "GALLOPING - EVEN OUT"); break;
++            case Habit::Double: call(Double, "STOP DOUBLETAPPING"); break;
++            case Habit::None: break;
++        }
++    }
++    void judge(BeatmapInterface &game, int object, LiveHitResult hit, int delta) {
++        if(phase != Phase::Playing) return;
++        const auto &objects = game.getJudge()->getHitObjects();
++        const int note = objects.clickTimes[object];
++        if(note < queue[index].start || note >= queue[index].end) return;
++        if(hit != LiveHitResult::HIT_MISS) {
++            if(delta < -game.getJudge()->getHitWindow300()) ++attempt.early;
++            return;
++        }
++        if(objects.types[object] != neomod::HitObjectType::CIRCLE) return;
++        const auto center = point(game.osuCoords2Pixels(objects.positions[object]));
++        if(auto mark = attempt.miss(note, game.getJudge()->getHitWindow50(), center, game.getHitcircleDiameter() / 2, cursor(game))) {
++            ghost = *mark;
++            hideGhost = engine->getTime() + ghostSeconds;
++            char text[96];
++            std::snprintf(text, sizeof(text), "LEFT EARLY (-%dms) - HOLD ON CIRCLE", ghost.early);
++            call(Left, text);
++        }
++    }
++};
++Session session;
++}  // namespace
++
++void draw() {
++    if(session.phase != Phase::Playing) return;
++    const auto now = engine->getTime();
++    if(now < session.hideGhost) {
++        const Ghost &mark = session.ghost;
++        const auto red = rgb(0xff3040);
++        neomod::Circle::drawCircle(osu->getSkin(), {mark.center.x, mark.center.y}, mark.radius * 2, red, .7f);
++        g->setColor(red);
++        g->drawLinef(mark.through.x, mark.through.y, mark.end.x, mark.end.y);
++        constexpr int dot = 6;
++        g->fillRect(mark.end.x - dot / 2, mark.end.y - dot / 2, dot, dot);
++    }
++    const bool banner = now < session.hideBanner;
++    const std::string_view text = banner ? std::string_view(session.message.data()) : std::string_view(session.label);
++    auto *font = osu->getSubTitleFont();
++    const float width = font->getStringWidth(text);
++    const auto screen = osu->getVirtScreenSize();
++    constexpr float maxWidth = .65f, top = .045f;
++    const float scale = std::min(1.f, screen.x * maxWidth / std::max(width, 1.f));
++    const float x = (screen.x - width * scale) / 2, h = font->getHeight() * scale;
++    const float y = screen.y * top + h;
++    g->setColor(rgb(0x101018));
++    g->fillRect(x - h / 2, y - h * 1.5f, width * scale + h, h * 2);
++    g->pushTransform();
++    g->scale(scale, scale);
++    g->translate(x, y);
++    g->drawString(font, text, TextFX{.col_text = banner ? rgb(0xffdf56) : Colors::WHITE});
++    g->popTransform();
++}
++}  // namespace drill
+--- a/src/App/Neomod/Osu.cpp
++++ b/src/App/Neomod/Osu.cpp
+@@ -109,6 +109,13 @@
+ 
+ Osu *osu{nullptr};
+ 
++#include "DrillSession.inc"
++
++void BeatmapInterface::onHitResult(i32 object, LiveHitResult hit, i32 delta, bool timed) {
++    if(this->kind == PlayKind::TEST && this->drillLeadMS && timed && object >= 0)
++        drill::session.judge(*this, object, hit, delta);
++}
++
+ // prevents changing gameplay convars while playing multi
+ bool Osu::isConVarEditable(const ConVar &cvar, CvarEditor editor) {
+     // Only SERVER can edit GAMEPLAY cvars during multiplayer matches
+@@ -721,6 +728,8 @@
+         }
+     }
+ 
++    if(this->UIReady() && this->skin && !this->isSkinLoading()) drill::session.update();
++
+     // background image cache tick
+     // NOTE: must be before the asynchronous ui toggles due to potential 1-frame unloads after invisible songbrowser
+     {
+@@ -862,6 +871,10 @@
+ }  // namespace
+ 
+ void Osu::onKeyDown(KeyboardEvent &key) {
++    if(drill::session.key(key)) {
++        key.consume();
++        return;
++    }
+     // global hotkeys
+ 
+     // global hotkey
+@@ -2029,6 +2042,8 @@
+         // debugLog("got key{} {:04b} held_now {:04b} can_press {}", down ? "down" : "up", static_cast<u8>(key_flag),
+         //          held_now, can_press);
+         if(can_press) {
++            if(down && (key_flag == GameplayKeys::K1 || key_flag == GameplayKeys::K2))
++                drill::session.press(*this->map_iface, key_flag == GameplayKeys::K2, timestamp);
+             this->map_iface->onKey(key_flag, down, timestamp);
+         }
+ 
+--- a/src/App/Neomod/UI.cpp
++++ b/src/App/Neomod/UI.cpp
+@@ -2,6 +2,8 @@
+ #include "UI.h"
+ #include "UIDebug.h"
+ 
++namespace drill { void draw(); }
++
+ #include "ContainerRanges.h"
+ #include "noinclude.h"
+ #include "BeatmapInterface.h"
+@@ -245,6 +247,7 @@
+         osu->map_iface->draw();
+ 
+         if(!isFPoSu) this->hud->draw();
++        drill::draw();
+ 
+         // quick retry fadeout overlay
+         if(osu->fQuickRetryTime != 0.0f && osu->bQuickRetryDown) {
+--- a/src/Platform/LaunchArgs.cpp
++++ b/src/Platform/LaunchArgs.cpp
+@@ -58,6 +58,7 @@
+     {"-async_threads", Takes::WORD}, {"-datadir", Takes::ANYTHING},
+     {"-w", Takes::WORD},             {"-width", Takes::WORD},
+     {"-h", Takes::WORD},             {"-height", Takes::WORD},
++    {"--drill", Takes::ANYTHING, true}, {"--drill-log", Takes::ANYTHING, true},
+     {"-setup", Takes::NOTHING, true},
+     {"-crashreport", Takes::ANYTHING, true},
+ });
+@@ -248,6 +249,10 @@
+             return find_switch({"-async_threads"});
+         case MISC_DATA_DIR:
+             return find_switch({"-datadir"});
++        case DRILL:
++            return find_switch({"--drill"});
++        case DRILL_LOG:
++            return find_switch({"--drill-log"});
+         case WIN_WIDTH:
+             return find_switch({"-w", "-width"});
+         case WIN_HEIGHT:
+--- a/src/Platform/LaunchArgs.h
++++ b/src/Platform/LaunchArgs.h
+@@ -89,6 +89,8 @@
+     MISC_NO_FPU,          // -nofpu (don't change floating point behavior on thread init)
+     MISC_ASYNC_THREADS,   // -async_threads <n> (override the async pool's worker thread count, for testing)
+     MISC_DATA_DIR,        // -datadir <path> (put all writable data, including cache and logs, under this directory)
++    DRILL,
++    DRILL_LOG,
+     // window settings
+     WIN_WIDTH,  // -width, -w
+     WIN_HEIGHT  // -height, -h

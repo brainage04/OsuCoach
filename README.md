@@ -41,6 +41,18 @@ osu-coach watch
 
 Close lazer and keep it closed during `osu-coach sync-collection`. This command backs up `client.realm` beside the original and replaces only the membership of `00 Today's Practice`. Use `--name` to select another collection.
 
+## Practice in neomod
+
+Run `neosu --drill` with the patched launcher to start practice. The launcher runs `osu-coach drills` and loads the first section. Press Tab to skip a section, F8 to toggle voice cues or Esc to return to the menu.
+
+`osu-coach drills --count 8` ranks sections by how often you missed different notes across plays. It alternates sharp jumps and streams from installed standard maps with AR 9 or higher and CS 3–4. It excludes tech and double spam by title, difficulty and tags. The queue uses map timestamps, not playback time.
+
+The game starts jumps at 1.35x and streams at 1.30x with Hidden, No Fail and ScoreV2. Zero or one miss raises the speed by 0.05x. Clear a section at 1.50x to advance. Four or more misses lower the speed. Otherwise you repeat at the same speed.
+
+The queue and attempt log live in `osu-coach/drills.json` and `osu-coach/drills.jsonl` under your XDG data directory. Run `osu-coach ingest-drills` and `osu-coach report` to see progress. `ingest` and `watch` also read completed attempts.
+
+The patch targets [neomod v45.05](https://github.com/neomodnet/neomod/tree/v45.05) under GPL-3.0. Apply `neomod-patch/drill.patch` with `patch -p1`, copy `neomod-patch/Drill.h` into `src/App/Neomod/` and install the output of `neomod-patch/voices.nix` as `drill/` beside the executable. Run `bun test tests/drill.test.js` with a C++20 compiler and Tear installed. On NixOS, `tests/drill-smoke.sh CLIENT_DIRECTORY EMPTY_OUTPUT_DIRECTORY` runs a silent chart in an isolated X server.
+
 ## Local sensors
 
 Install PipeWire `pw-record`, `v4l2-ctl` and util-linux `setpriv`. The Nix package includes them. Both devices are off by default.

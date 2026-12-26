@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from statistics import fmean, median, pstdev
 
+from .drills import progression
 from .sensor_report import sensor_lines
 
 MODES = ("speed", "aim", "hybrid", "choke", "fresh", "all")
@@ -36,7 +37,9 @@ def mean(rows, key):
 
 def sample(db, user, since):
     return db.execute(
-        """SELECT s.*,b.label,b.beatmap_id,b.sr_nomod,b.bpm,a.* FROM scores s
+        """SELECT s.*,b.label,b.beatmap_id,b.sr_nomod,b.bpm,a.*,
+          (SELECT count(*) FROM miss_events m WHERE m.score_key=s.score_key
+           AND cause='tap_timing_notelock') AS stream_tap_slip FROM scores s
       JOIN beatmaps b USING(md5_hash) LEFT JOIN replay_analysis a USING(score_key)
       WHERE played_at>=? AND (? IS NULL OR user_id=?) ORDER BY played_at DESC""",
         (since, user, user),
@@ -101,7 +104,7 @@ def forensic_lines(rows, limit=None, title=None):
         lines.extend(
             [
                 f"### {r['label']} · {mods_text(r)} · {stamp} UTC",
-                f"- Estimated misses: Aim left early {r['aim_left_early_misses']} · Tap early {r['tap_early_misses']} · Edge-graze BS <=8px {r['edge_graze_misses']} · True spatial {r['spatial_misses']} · Cascades {r['cascade_misses']} misses · Isolated {r['isolated_misses']}",
+                f"- Estimated misses: Aim left early {r['aim_left_early_misses']} · Tap early {r['tap_early_misses']} · stream_tap_slip {r['stream_tap_slip']} · Edge-graze BS <=8px {r['edge_graze_misses']} · True spatial {r['spatial_misses']} · Cascades {r['cascade_misses']} misses · Isolated {r['isolated_misses']}",
                 f"- Active {r['drain_time_s']:.1f} s · {r['wasted_taps']}/{r['active_taps']} wasted taps ({r['wasted_tap_pct']:.1f}%) · {r['mash_burst_count']} mash bursts · {r['doubletap_count']} double taps · Gallop {number(r['osr_gallop_ratio'])}",
                 f"- Path ratio {r['cursor_path_ratio']:.2f} · {r['wasted_cursor_px']:.0f} wasted px · Dwell {number(r['mean_circle_dwell_ms'])} ms",
                 f"- UR {number(r['ur'])} · Rolling UR SD {number(r['window_ur_std'])} · Late/early UR {number(r['late_early_ur_ratio'])}",
@@ -150,6 +153,7 @@ def report(db, user, since, rotation, detail, session=None):
                 f"- {r['label']} · {mods_text(r)} · {r['accuracy']:.2%} · {r['count_miss']} misses"
             )
     if detail:
+        lines.extend(progression(db, since))
         lines.extend(forensic_lines(manual))
     measured = [r for r in rows if r["manual"] and r["ur"] is not None]
     if not measured:
