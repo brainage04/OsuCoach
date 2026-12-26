@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(GAME)/Realm.dll;$(GAME)/MongoDB.Bson.dll;$(GAME)/Remotion.Linq.dll;$(GAME)/osu.Game.dll;$(GAME)/osu.Framework.dll" Private="false" />
+  </ItemGroup>
+</Project>
