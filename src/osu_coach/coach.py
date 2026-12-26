@@ -39,7 +39,7 @@ def sample(db, user, since):
     return db.execute(
         """SELECT s.*,b.label,b.beatmap_id,b.sr_nomod,b.bpm,a.*,
           (SELECT count(*) FROM miss_events m WHERE m.score_key=s.score_key
-           AND cause='tap_timing_notelock') AS stream_tap_slip FROM scores s
+           AND m.pattern_kind='stream_burst' AND m.cause='tap_timing_notelock') AS stream_tap_slip FROM scores s
       JOIN beatmaps b USING(md5_hash) LEFT JOIN replay_analysis a USING(score_key)
       WHERE played_at>=? AND (? IS NULL OR user_id=?) ORDER BY played_at DESC""",
         (since, user, user),

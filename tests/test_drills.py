@@ -124,6 +124,21 @@ def test_queue_uses_map_time_and_only_matching_installed_replays(tmp_path, cli):
     ):
         options.setdefault("title", f"Other {n}")
         replay(tmp_path, db, n, **options)
+    with db:
+        db.execute(
+            "UPDATE miss_events SET map_time_ms=map_time_ms+19800 WHERE score_key=?",
+            (jump,),
+        )
+        save(
+            db,
+            "miss_events",
+            dict(
+                score_key=stream,
+                object_index=1,
+                pattern_kind="wide_jump",
+                cause="tap_timing_notelock",
+            ),
+        )
     cli("drills")
     queue = json.loads((state / "drills.json").read_text())
     assert queue["version"] == 1 and queue["voice_callouts"]
@@ -132,7 +147,9 @@ def test_queue_uses_map_time_and_only_matching_installed_replays(tmp_path, cli):
         (stream, "stream_gallop", 1.30),
     ]
     for d in queue["drills"]:
-        assert d["start_ms"] < 50000 < 50200 < d["end_ms"]
+        first = 69800 if d["md5"] == jump else 50000
+        assert d["start_ms"] < first < first + 200 < d["end_ms"]
+        assert d["end_ms"] < 71000
         assert 10000 <= d["end_ms"] - d["start_ms"] <= 20000
         assert d["mods"] == ["HD"] and d["target_speed"] == 1.5 and d["step"] == 0.05
     out = tmp_path / "one.json"

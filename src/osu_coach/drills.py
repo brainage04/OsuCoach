@@ -91,27 +91,30 @@ def candidates(db, user):
             )
 
 
-def playable(data, row, start, focus):
+def section_start(data, row, start, focus):
     raw = asset(data, row["osu_file_hash"]).read_bytes()
     tags = next((line for line in raw.splitlines() if line.startswith(b"Tags:")), b"")
     if EXCLUDED.search(f"{row['title']} {row['version']} {tags.decode('utf-8')}"):
-        return False
+        return None
     beatmap = rosu.Beatmap(bytes=raw)
     if beatmap.mode != rosu.GameMode.Osu:
-        return False
+        return None
     objects, _ = chart(raw, False, None, beatmap.slider_multiplier)
-    if objects[-1].end < start + WINDOW_MS:
-        return False
+    window = rosu.BeatmapAttributesBuilder(od=beatmap.od).build().od_meh_hit_window
+    last_judgement = int(objects[-1].end + window) + 1
+    start = min(start, last_judgement - WINDOW_MS)
+    if start < 0:
+        return None
     if focus == AIM:
-        return True
+        return start
     run = 1
     for a, b in pairwise(
         obj for obj in objects if start <= obj.time < start + WINDOW_MS
     ):
         run = run + 1 if b.time - a.time <= STREAM_MS * TARGET else 1
         if run >= MIN_STREAM:
-            return True
-    return False
+            return start
+    return None
 
 
 def generate(db, data, user, count, out):
@@ -122,7 +125,8 @@ def generate(db, data, user, count, out):
         key = row["md5_hash"]
         if row["title"] in seen or len(groups[focus]) >= count:
             continue
-        if not playable(data, row, start, focus):
+        start = section_start(data, row, start, focus)
+        if start is None:
             continue
         seen.add(row["title"])
         groups[focus].append(
