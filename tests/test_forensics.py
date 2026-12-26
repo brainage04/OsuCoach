@@ -200,6 +200,25 @@ def test_rolling_ur_and_halves_ignore_idle_time():
     assert r["window_ur_std"] > 0 and r["active_taps"] == 40
 
 
+def test_slider_before_first_timing_point_uses_first_beat_length():
+    row, raw, stream = inputs([(1000, 50)], [(1000, 50, 100, 1)])
+    raw = raw.replace(b"0,500,4,", b"1000.25,500,4,").replace(
+        b"50,100,1000,1,0", b"50,100,1000,2,0,L|190:100,2,140"
+    )
+    result = analyse(row, raw, stream)
+    assert result.get("drain_time_s") == pytest.approx(1)
+
+
+def test_chaotic_timing_without_extra_presses():
+    notes = [(1000 + i * 120, 100) for i in range(6)]
+    taps = [
+        (t + shift, x, 100, 1) for (t, x), shift in zip(notes, [0, 40, -40, 40, -40, 0])
+    ]
+    result = play(notes, taps)
+    assert result["wasted_taps"] == 0
+    assert result["mash_burst_count"] == 1
+
+
 def test_migrate_backfill_twice_and_delete_score(tmp_path):
     path = tmp_path / "activity.db"
     with sqlite3.connect(path) as old:
