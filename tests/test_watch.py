@@ -1,4 +1,3 @@
-import os
 import shutil
 import time
 
@@ -18,20 +17,17 @@ def test_busy_snapshot_is_retried_on_next_poll(tmp_path, monkeypatch, capsys):
     def copy_during_write(source, target):
         copy(source, target)
         snapshots.append(target.read_bytes())
-        time.sleep(0.01)
-        live.write_bytes(b"after")
-        os.utime(live, (0, 0))
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"after")
+        replacement.replace(live)
 
     class EndPolls(Exception):
         pass
 
-    sleep = time.sleep
     polls = 0
 
     def advance_clock(seconds):
         nonlocal polls
-        if seconds < 1:
-            return sleep(seconds)
         polls += 1
         if polls == 2:
             raise EndPolls

@@ -138,7 +138,8 @@ def ingest_realm(db, data):
         snapshot = Path(folder) / "snapshot.realm"
         before = live.stat()
         shutil.copyfile(live, snapshot)
-        if live.stat().st_ctime_ns != before.st_ctime_ns:
+        after = live.stat()
+        if (after.st_ino, after.st_ctime_ns) != (before.st_ino, before.st_ctime_ns):
             raise SnapshotChanged("Realm changed during snapshot")
         result = subprocess.run(bridge(snapshot), stdout=subprocess.PIPE, check=True)
     with db:
