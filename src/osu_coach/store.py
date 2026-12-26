@@ -1,0 +1,36 @@
+import sqlite3
+from pathlib import Path
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY,start_ts TEXT,end_ts TEXT,version TEXT);
+CREATE TABLE IF NOT EXISTS ingest_state(session_id TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE, inode INTEGER, offset INTEGER, state TEXT);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,session_id TEXT REFERENCES sessions ON DELETE CASCADE,ts TEXT,kind TEXT,beatmap_label TEXT,token TEXT,score_id INTEGER);
+CREATE TABLE IF NOT EXISTS play_attempts(id INTEGER PRIMARY KEY,session_id TEXT REFERENCES sessions ON DELETE CASCADE,beatmap_label TEXT,start_ts TEXT,end_ts TEXT,duration_s REAL,outcome TEXT,retry_chain_index INTEGER,score_token TEXT,online_score_id INTEGER);
+CREATE TABLE IF NOT EXISTS beatmaps(md5_hash TEXT PRIMARY KEY,beatmap_id INTEGER,beatmapset_id INTEGER,artist TEXT,title TEXT,version TEXT,creator TEXT,sr_nomod REAL,bpm REAL,cs REAL,ar REAL,od REAL,length_s REAL,osu_file_hash TEXT,available INTEGER,last_played TEXT,
+ label TEXT GENERATED ALWAYS AS (artist || ' - ' || title || ' (' || creator || ') [' || version || ']') VIRTUAL);
+CREATE TABLE IF NOT EXISTS scores(score_key TEXT PRIMARY KEY,md5_hash TEXT,user_id INTEGER,played_at TEXT,passed INTEGER,rank TEXT,accuracy REAL,max_combo INTEGER,total_score INTEGER,count_300 INTEGER,count_100 INTEGER,count_50 INTEGER,count_miss INTEGER,count_slider_tick_miss INTEGER,count_slider_end_miss INTEGER,mods_json TEXT,effective_rate REAL,effective_cs REAL,effective_ar REAL,replay_file_hash TEXT,online_id INTEGER,is_submitted INTEGER,legacy INTEGER,stats TEXT,maximum TEXT,manual INTEGER);
+CREATE TABLE IF NOT EXISTS replay_analysis(score_key TEXT PRIMARY KEY REFERENCES scores ON DELETE CASCADE,ur REAL,mean_error_ms REAL,early_count INTEGER,late_count INTEGER,aim_misses INTEGER,tap_misses INTEGER,sliderbreaks INTEGER,mean_aim_miss_px REAL,undershoot_misses INTEGER,overshoot_misses INTEGER,misses_early_q INTEGER,misses_mid_q INTEGER,misses_late_q INTEGER,rosu_total_pp REAL,rosu_aim_pp REAL,rosu_speed_pp REAL,rosu_acc_pp REAL,rosu_if_fc_pp REAL,rosu_csr_gap_pp REAL,effective_bpm REAL,effective_sr REAL,full_combo INTEGER,segments TEXT);
+CREATE TABLE IF NOT EXISTS profile_snapshots(captured_at TEXT,user_id INTEGER,global_rank INTEGER,pp REAL,accuracy REAL,play_count INTEGER,PRIMARY KEY(captured_at,user_id));
+CREATE INDEX IF NOT EXISTS played ON scores(played_at);
+CREATE INDEX IF NOT EXISTS attempts ON play_attempts(start_ts);
+"""
+
+
+def connect(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=30)
+    db.row_factory = sqlite3.Row
+    db.executescript(SCHEMA)
+    return db
+
+
+def save(db, table, row):
+    columns = ",".join(row)
+    placeholders = ",".join("?" for _ in row)
+    updates = ",".join(f"{key}=excluded.{key}" for key in row)
+    db.execute(
+        f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) ON CONFLICT DO UPDATE SET {updates}",
+        tuple(row.values()),
+    )

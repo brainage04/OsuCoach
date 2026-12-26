@@ -1,0 +1,171 @@
+import argparse
+import os
+import subprocess
+import sys
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from .coach import MODES, report, suggest
+from .logs import ingest_logs
+from .realm import SnapshotChanged, ingest_realm, running, sync
+from .replay import backfill
+from .store import connect
+
+POLL_SECONDS = 2
+SNAPSHOT_SECONDS = 180
+
+
+def collect(db, data, user):
+    ingest_realm(db, data)
+    backfill(db, data)
+    if user:
+        with db:
+            db.execute(
+                """INSERT OR IGNORE INTO profile_snapshots(captured_at,user_id,accuracy,play_count)
+                SELECT date('now'),?,avg(accuracy),count(*) FROM scores WHERE user_id=? HAVING count(*)>0""",
+                (user, user),
+            )
+
+
+def watch(db, data, user):
+    previous = None
+    due = 0
+    while True:
+        submitted = ingest_logs(db, data / "logs")
+        active = running()
+        if (
+            submitted
+            or previous is None
+            or (previous and not active)
+            or (active and time.monotonic() >= due)
+        ):
+            try:
+                collect(db, data, user)
+            except SnapshotChanged as error:
+                print(error, file=sys.stderr)
+                previous = None
+                time.sleep(POLL_SECONDS)
+                continue
+            due = time.monotonic() + SNAPSHOT_SECONDS
+        previous = active
+        time.sleep(POLL_SECONDS)
+
+
+def positive(value):
+    n = int(value)
+    if n <= 0:
+        raise argparse.ArgumentTypeError("Expected a positive integer")
+    return n
+
+
+def main():
+    os.umask(0o077)
+    share = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    parser = argparse.ArgumentParser(prog="osu-coach")
+    commands = parser.add_subparsers(dest="action", required=True)
+    for action in (
+        "ingest",
+        "watch",
+        "session",
+        "report",
+        "suggest",
+        "sync-collection",
+    ):
+        cmd = commands.add_parser(action)
+        cmd.add_argument(
+            "--data-dir",
+            type=Path,
+            default=os.environ.get("OSU_DATA_DIR", share / "osu"),
+        )
+        cmd.add_argument(
+            "--db",
+            type=Path,
+            default=os.environ.get("OSU_COACH_DB", share / "osu-coach/activity.db"),
+        )
+        cmd.add_argument("--user-id", type=positive, default=os.getenv("OSU_USER_ID"))
+        if action in ("session", "report"):
+            period = cmd.add_mutually_exclusive_group()
+            period.add_argument(
+                "--days", type=positive, default=30 if action == "report" else None
+            )
+            if action == "session":
+                period.add_argument("--last", action="store_true")
+                period.add_argument("--today", action="store_true")
+        if action in ("suggest", "sync-collection"):
+            cmd.add_argument(
+                "--count", type=positive, default=15 if action == "suggest" else 25
+            )
+            cmd.add_argument("--mode", choices=MODES, default="all")
+            if action == "sync-collection":
+                cmd.add_argument("--name", default="00 Today's Practice")
+    args = parser.parse_args()
+    try:
+        rotation = [
+            positive(x) for x in os.getenv("OSU_COACH_ROTATION", "").split(",") if x
+        ]
+        db = connect(args.db)
+        data = args.data_dir
+        user = args.user_id
+        if args.action in ("watch", "ingest"):
+            if not (data / "logs").is_dir():
+                parser.error(f"Missing log directory: {data}/logs")
+            if args.action == "watch":
+                watch(db, data, user)
+            else:
+                ingest_logs(db, data / "logs")
+                collect(db, data, user)
+                for table in (
+                    "sessions",
+                    "events",
+                    "play_attempts",
+                    "beatmaps",
+                    "scores",
+                    "replay_analysis",
+                ):
+                    print(
+                        table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                    )
+        elif args.action in ("session", "report"):
+            session = None
+            if args.days:
+                since = datetime.now(UTC) - timedelta(days=args.days)
+            elif args.today:
+                since = (
+                    datetime.now()
+                    .replace(hour=0, minute=0, second=0, microsecond=0)
+                    .astimezone(UTC)
+                )
+            else:
+                last = db.execute(
+                    "SELECT session_id,start_ts FROM sessions WHERE start_ts IS NOT NULL ORDER BY start_ts DESC LIMIT 1"
+                ).fetchone()
+                if not last:
+                    parser.error("No runtime sessions. Run osu-coach ingest first.")
+                session = last["session_id"]
+                since = datetime.fromisoformat(last["start_ts"])
+            print(
+                report(
+                    db,
+                    user,
+                    since.strftime("%Y-%m-%d %H:%M:%S"),
+                    rotation,
+                    args.action == "report",
+                    session,
+                )
+            )
+        else:
+            choices = suggest(db, user, rotation, args.count, args.mode)
+            if not choices:
+                parser.error("No installed maps match this mode")
+            if args.action == "sync-collection":
+                print("Backup:", sync(data, args.name, [key for key, _ in choices]))
+            else:
+                for i, (_, text) in enumerate(choices, 1):
+                    print(f"{i}. {text}")
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"osu-coach: {error}")
+
+
+if __name__ == "__main__":
+    main()
