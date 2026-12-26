@@ -50,7 +50,10 @@ def chart(raw, flip, limit, multiplier):
                 blocks.append((float(parts[1]), float(parts[2])))
         elif section == b"[TimingPoints]":
             parts = line.split(b",")
-            points.append((float(parts[0]), float(parts[1])))
+            length = float(parts[1])
+            points.append((float(parts[0]), length))
+            if beat is None and length > 0:
+                beat = length
         elif section == b"[HitObjects]":
             if limit is not None and index >= limit:
                 break

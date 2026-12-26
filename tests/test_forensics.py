@@ -209,6 +209,31 @@ def test_slider_before_first_timing_point_uses_first_beat_length():
     assert result.get("drain_time_s") == pytest.approx(1)
 
 
+def test_jitter_does_not_turn_a_matched_stream_into_mashing():
+    times = [1000, 1056, 1111, 1167]
+    result = play(
+        [(t, 100) for t in times], [(t, 100, 100, 1) for t in [1030, *times[1:]]]
+    )
+    assert result["mash_burst_count"] == 0
+
+
+def test_matched_boundary_hits_do_not_cancel_extra_taps():
+    notes = [(1000, 100), (1500, 200), (7000, 100), (7500, 200)]
+    r = play(
+        notes,
+        [
+            (990, 100, 100, 1),
+            (1200, 300, 100, 2),
+            (1510, 200, 100, 1),
+            (5000, 200, 100, 1),
+            (6990, 100, 100, 1),
+            (7510, 200, 100, 2),
+        ],
+    )
+    assert r["active_taps"] == 5 and r["wasted_taps"] == 1
+    assert r["drain_time_s"] == 1
+
+
 def test_chaotic_timing_without_extra_presses():
     notes = [(1000 + i * 120, 100) for i in range(6)]
     taps = [
