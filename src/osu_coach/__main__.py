@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .coach import MODES, forensic_lines, report, sample, suggest
+from .drills import generate, ingest_drills
 from .logs import ingest_logs
 from .realm import SnapshotChanged, ingest_realm, running, sync
 from .replay import backfill
@@ -28,8 +29,9 @@ def collect(db, data, user):
             )
 
 
-def watch(db, data, user, sensors=None):
+def watch(db, data, user, sensors=None, drill_log=None):
     previous = None
+    offset = 0
     due = 0
     while True:
         pending = []
@@ -37,6 +39,8 @@ def watch(db, data, user, sensors=None):
             while not sensors.empty():
                 pending.append(sensors.get())
         submitted = ingest_logs(db, data / "logs")
+        if drill_log is not None and drill_log.exists():
+            offset = ingest_drills(db, drill_log, offset)
         if pending:
             from .sensors import store_results
 
@@ -74,6 +78,8 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     for action in (
         "ingest",
+        "drills",
+        "ingest-drills",
         "watch",
         "sensors-check",
         "session",
@@ -114,6 +120,11 @@ def main():
             else:
                 cmd.set_defaults(keep_clips=False)
                 cmd.add_argument("--seconds", type=positive, default=2)
+        if action == "drills":
+            cmd.add_argument(
+                "--out", type=Path, default=share / "osu-coach/drills.json"
+            )
+            cmd.add_argument("--count", type=positive, default=8)
         if action == "forensics":
             selection = cmd.add_mutually_exclusive_group()
             selection.add_argument(
@@ -152,7 +163,17 @@ def main():
         db = connect(args.db)
         data = args.data_dir
         user = args.user_id
-        if args.action in ("watch", "ingest"):
+        drill_log = share / "osu-coach/drills.jsonl"
+        if args.action == "drills":
+            count = generate(db, data, user, args.count, args.out)
+            print(f"Wrote {count} drills to {args.out}")
+        elif args.action == "ingest-drills":
+            ingest_drills(db, drill_log)
+            print(
+                "Drill attempts:",
+                db.execute("SELECT count(*) FROM drill_attempts").fetchone()[0],
+            )
+        elif args.action in ("watch", "ingest"):
             if not (data / "logs").is_dir():
                 parser.error(f"Missing log directory: {data}/logs")
             if args.action == "watch":
@@ -160,11 +181,13 @@ def main():
                     from .sensors import monitor
 
                     with monitor(args) as sensors:
-                        watch(db, data, user, sensors)
+                        watch(db, data, user, sensors, drill_log)
                 else:
-                    watch(db, data, user)
+                    watch(db, data, user, drill_log=drill_log)
             else:
                 ingest_logs(db, data / "logs")
+                if drill_log.exists():
+                    ingest_drills(db, drill_log)
                 collect(db, data, user)
                 for table in (
                     "sessions",
@@ -173,6 +196,7 @@ def main():
                     "beatmaps",
                     "scores",
                     "replay_analysis",
+                    "drill_attempts",
                 ):
                     print(
                         table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
