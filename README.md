@@ -49,6 +49,14 @@ Run `neosu --drill` with the patched launcher to start practice. The launcher ru
 
 The game starts jumps at 1.35x and streams at 1.30x with Hidden, No Fail and ScoreV2. Zero or one miss raises the speed by 0.05x. Clear a section at 1.50x to advance. Four or more misses lower the speed. Otherwise you repeat at the same speed.
 
+`osu-coach drill --stamina` builds a queue from quarter-beat streams in installed standard maps at AR 9 or higher. Use `--target-bpm` to scale all three zones from the default goal of 270 BPM. Choose 7 to 10 sections with `--count`. Use `--mods NM` to turn off Hidden.
+
+1. Base: Hold 97% accuracy over 50 seconds of map time. A second gallop slows you down.
+2. Threshold: Hold 96% over 40 seconds.
+3. Target: Hold 96% over 25 seconds at the goal tempo. Speed caps at 1.50x.
+
+If you fall short by up to two percentage points, repeat the section. A larger gap or too many misses slows you down.
+
 The queue and attempt log live in `osu-coach/drills.json` and `osu-coach/drills.jsonl` under your XDG data directory. Run `osu-coach ingest-drills` and `osu-coach report` to see progress. `ingest` and `watch` also read completed attempts.
 
 The patch targets [neomod v45.05](https://github.com/neomodnet/neomod/tree/v45.05) under GPL-3.0. Apply `neomod-patch/drill.patch` with `patch -p1`, copy `neomod-patch/Drill.h` into `src/App/Neomod/` and install the output of `neomod-patch/voices.nix` as `drill/` beside the executable. Run `bun test tests/drill.test.js` with a C++20 compiler and Tear installed. On NixOS, `tests/drill-smoke.sh CLIENT_DIRECTORY EMPTY_OUTPUT_DIRECTORY` runs a silent chart in an isolated X server.

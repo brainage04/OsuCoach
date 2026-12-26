@@ -6,10 +6,14 @@ using namespace drill;
 
 int main(int argc, char **argv) {
     const Section section{"jump", "", 58000, 88000, 1, 4, 1.35f, 1.50f, .05f};
+    const Section stamina{"stream", "", 0, 50000, 3, 10, 1.35f, 1.50f, .05f, 1, 1, .97f};
     if(argc > 1) {
         float speed = section.initial;
         for(char c : std::string(argv[1])) {
-            auto progress = advance(section, speed, c - '0');
+            auto progress = argc > 2
+                ? advance(stamina, speed, 0, c == 'g' ? 2 : 0, c == 'd' ? 2 : 0,
+                          c == 'a' ? .94f : c == 'r' ? .96f : .97f)
+                : advance(section, speed, c - '0', 0, 0, 1.f);
             if(progress.result == Result::Cleared) {
                 std::puts("clear");
                 break;
@@ -19,10 +23,16 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    assert(advance(section, 1.49f, 1).speed == section.target);
-    assert(advance(section, 1.4995f, 0).result == Result::Cleared);
-    assert(advance(section, 1.f, 4).speed == 1.f);
-    assert(advance(section, 1.35f, 3).result == Result::Repeat);
+    assert(advance(section, 1.49f, 1, 0, 0, 1.f).speed == section.target);
+    assert(advance(section, 1.4995f, 0, 8, 8, .5f).result == Result::Cleared);
+    assert(advance(section, 1.f, 4, 0, 0, 1.f).speed == 1.f);
+    assert(advance(section, 1.35f, 3, 0, 0, 1.f).result == Result::Repeat);
+    assert(advance(stamina, 1.35f, 3, 1, 1, .97f).result == Result::Up);
+    assert(advance(stamina, 1.50f, 0, 2, 0, 1.f).result == Result::Down);
+    assert(advance(stamina, 1.50f, 0, 0, 2, 1.f).result == Result::Down);
+    assert(advance(stamina, 1.50f, 0, 0, 0, .95f).result == Result::Repeat);
+    assert(advance(stamina, 1.50f, 0, 0, 0, .949f).result == Result::Down);
+    assert(advance(stamina, 1.50f, 10, 0, 0, .96f).result == Result::Down);
     Attempt rhythm;
     auto tap = [&](int ms, bool right) { return rhythm.press({{ms, {0, 0}}, ms, right}); };
     assert(tap(0, false) == Habit::None);

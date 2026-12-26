@@ -1,11 +1,11 @@
 --- a/src/App/Neomod/BeatmapInterface.cpp
 +++ b/src/App/Neomod/BeatmapInterface.cpp
-@@ -470,11 +470,18 @@
+@@ -470,11 +470,19 @@
      return true;
  }
  
 -bool BeatmapInterface::test(i32 startMS) {
-+bool BeatmapInterface::test(i32 startMS, std::optional<float> drillSpeed) {
++bool BeatmapInterface::test(i32 startMS, std::optional<float> drillSpeed, bool hidden) {
      this->iTestStartMS = this->iTestEndMS = startMS;
 -
 -    // without the player's mods
@@ -14,7 +14,8 @@
 +    this->drillLeadMS = 0;
 +    if(drillSpeed) {
 +        constexpr int leadMS = 1500;
-+        mods.flags = ModFlags::Hidden | ModFlags::NoFail | ModFlags::ScoreV2;
++        mods.flags = ModFlags::NoFail | ModFlags::ScoreV2;
++        if(hidden) mods.flags |= ModFlags::Hidden;
 +        mods.notelock_type = 0;
 +        mods.speed = *drillSpeed;
 +        this->drillLeadMS = (i32)std::round(leadMS * mods.speed);
@@ -23,7 +24,7 @@
      RichPresence::onPlayStart();
      return true;
  }
-@@ -488,8 +495,9 @@
+@@ -488,8 +496,9 @@
  
  bool BeatmapInterface::startWithMods(PlayKind kind, const Replay::Mods &mods) {
      this->kind = kind;
@@ -35,7 +36,7 @@
  
      if(this->start()) return true;
      end_play_mod_session();
-@@ -747,10 +755,12 @@
+@@ -747,10 +756,12 @@
  
      // a test starts one approach time ahead of its start, so that what's there fades in fully, with what starts before
      // it left out (see test())
@@ -57,7 +58,7 @@
      // before it left out (a normal start when that's nothing, or nothing starts after it), without mods; nothing fails
      // and nothing is kept (score, replay). its end shows the screen it was started from again
 -    bool test(i32 startMS);
-+    bool test(i32 startMS, std::optional<float> drillSpeed = {});
++    bool test(i32 startMS, std::optional<float> drillSpeed = {}, bool hidden = false);
      // ends a test with getTestEnd() at the play's time
      void quitTestHere();
      // where the last test ended: its start, or the time quitTestHere() ended it at
@@ -79,7 +80,7 @@
  
 --- /dev/null
 +++ b/src/App/Neomod/DrillSession.inc
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,249 @@
 +#include "Drill.h"
 +#include "LaunchArgs.h"
 +#include "Timing.h"
@@ -103,10 +104,24 @@
 +        if(!v.HasMember(name) || !v[name].IsInt() || v[name].GetInt() < 0) return {};
 +    for(auto name : {"start_speed", "target_speed", "step"})
 +        if(!v.HasMember(name) || !v[name].IsNumber()) return {};
-+    if(!v.HasMember("mods") || !v["mods"].IsArray() || v["mods"].Size() != 1 || v["mods"][0] != "HD") return {};
++    if(!v.HasMember("mods") || !v["mods"].IsArray() ||
++       !(v["mods"].Empty() || (v["mods"].Size() == 1 && v["mods"][0] == "HD"))) return {};
++    for(auto name : {"max_gallops", "max_doubles"})
++        if(v.HasMember(name) && (!v[name].IsInt() || v[name].GetInt() < 0)) return {};
++    if(v.HasMember("min_acc") && (!v["min_acc"].IsNumber() || v["min_acc"].GetDouble() < 0 ||
++                                  v["min_acc"].GetDouble() > 1)) return {};
 +    Section s{v["id"].GetString(), v["md5"].GetString(), v["start_ms"].GetInt(), v["end_ms"].GetInt(),
 +              v["pass_max_misses"].GetInt(), v["drop_min_misses"].GetInt(), v["start_speed"].GetFloat(),
 +              v["target_speed"].GetFloat(), v["step"].GetFloat()};
++    s.hidden = !v["mods"].Empty();
++    if(v.HasMember("max_gallops")) s.max_gallops = v["max_gallops"].GetInt();
++    if(v.HasMember("max_doubles")) s.max_doubles = v["max_doubles"].GetInt();
++    if(v.HasMember("min_acc")) s.min_acc = v["min_acc"].GetFloat();
++    if(v.HasMember("focus")) {
++        if(v["focus"] == "stamina_z1") s.zone = 1;
++        if(v["focus"] == "stamina_z2") s.zone = 2;
++        if(v["focus"] == "stamina_z3") s.zone = 3;
++    }
 +    if(s.id.size() != v["id"].GetStringLength() || s.id.find_first_not_of(
 +           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:-.") != std::string::npos ||
 +       s.md5.size() != digestLength || s.md5.find_first_not_of("0123456789abcdef") != std::string::npos ||
@@ -203,9 +218,10 @@
 +    void finish(BeatmapInterface &game) {
 +        const auto &s = queue[index];
 +        const int misses = osu->getScore()->getNumMisses();
-+        const auto [result, rate] = advance(s, speed, misses);
-+        log << fmt::format(R"({{"ts":{},"drill_id":"{}","md5":"{}","speed":{:.2f},"misses":{},"aim_left_early":{},"tap_early":{},"gallop_events":{},"doubletap_events":{},"result":"{}"}})",
-+                           Timing::getUnixTimeMS(), s.id, s.md5, speed, misses, attempt.left, attempt.early,
++        const float acc = osu->getScore()->getAccuracy();
++        const auto [result, rate] = advance(s, speed, misses, attempt.gallops, attempt.doubles, acc);
++        log << fmt::format(R"({{"ts":{},"drill_id":"{}","md5":"{}","zone":{},"acc":{},"speed":{},"misses":{},"aim_left_early":{},"tap_early":{},"gallop_events":{},"doubletap_events":{},"result":"{}"}})",
++                           Timing::getUnixTimeMS(), s.id, s.md5, s.zone, acc, speed, misses, attempt.left, attempt.early,
 +                           attempt.gallops, attempt.doubles, results[static_cast<size_t>(result)]) << std::endl;
 +        game.quitTestHere();
 +        if(!log) return error("Cannot write drill attempt.");
@@ -236,9 +252,11 @@
 +            game.selectBeatmap(map);
 +            attempt = {};
 +            hideGhost = 0;
-+            if(!game.test(s.start, speed)) return error("Cannot start drill " + s.id);
++            if(!game.test(s.start, speed, s.hidden)) return error("Cannot start drill " + s.id);
 +            phase = Phase::Playing;
-+            label = fmt::format("DRILL {}/{}   HD NF V2   {:.2f}x", index + 1, queue.size(), speed);
++            label = fmt::format("{} {}/{}   {}NF V2   {:.2f}x",
++                                s.zone ? fmt::format("ZONE {}", s.zone) : "DRILL",
++                                index + 1, queue.size(), s.hidden ? "HD " : "", speed);
 +            debugLog("{}: {} [{}..{}], notelock {}, scorev2 {}, speed {}", label, s.md5, s.start, s.end,
 +                     game.getMods().notelock_type, game.getMods().has(ModFlags::ScoreV2), game.getSpeedMultiplier());
 +            return;

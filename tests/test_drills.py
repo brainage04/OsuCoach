@@ -165,6 +165,99 @@ def test_queue_uses_map_time_and_only_matching_installed_replays(tmp_path, cli):
     )
 
 
+def stream_map(tmp_path, db, n, bpm, notes, *, mode=0, ar=9, available=1, division=4):
+    digest = f"{n:064x}"
+    path = asset(tmp_path / "osu", digest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    beat = 60_000 / bpm
+    times = [1000, *[round(80_000 + i * beat / division) for i in range(notes)]]
+    path.write_text(
+        f"osu file format v14\n[General]\nMode:{mode}\n[TimingPoints]\n"
+        f"0,500,4,2,0,70,1,0\n80000,{beat},4,2,0,70,1,0\n80100,-50,4,2,0,70,0,0\n"
+        "[HitObjects]\n" + "".join(f"256,192,{t},1,0,0:0:0:0:\n" for t in times)
+    )
+    with db:
+        save(
+            db,
+            "beatmaps",
+            dict(
+                md5_hash=f"{n:032x}",
+                osu_file_hash=digest,
+                title=f"Map {n}",
+                version="Extra",
+                ar=ar,
+                bpm=120,
+                available=available,
+            ),
+        )
+    return times[-1]
+
+
+def test_stamina_stream_windows_and_rates(tmp_path, cli):
+    state = tmp_path / "osu-coach"
+    db = connect(state / "activity.db")
+    ends = {}
+    for n, bpm in enumerate((190, 195, 230, 235, 240, 245, 265, 270), 1):
+        ends[n] = stream_map(
+            tmp_path, db, n, bpm, 32 if n <= 2 else 24 if n <= 6 else 96
+        )
+    for n, options in enumerate(
+        (dict(ar=8), dict(mode=1), dict(available=0), dict(division=2)), 9
+    ):
+        stream_map(tmp_path, db, n, 210, 500, **options)
+    cli("drill", "--stamina")
+    queue = json.loads((state / "drills.json").read_text())["drills"]
+    assert [d["focus"] for d in queue] == ["stamina_z1"] * 2 + ["stamina_z2"] * 4 + [
+        "stamina_z3"
+    ] * 2
+    assert {int(d["md5"], 16) for d in queue} == set(ends)
+    for d in queue:
+        zone = int(d["focus"][-1]) - 1
+        last = ends[int(d["md5"], 16)]
+        assert 0 <= d["start_ms"] <= 80_000 < last < d["end_ms"] <= last + 201
+        assert d["end_ms"] - d["start_ms"] == (50_000, 40_000, 25_000)[zone]
+        assert d["target_bpm"] == 270 and d["mods"] == ["HD"]
+        assert 1 <= d["start_speed"] <= d["target_speed"] <= 1.5
+        assert d["base_bpm"] * d["start_speed"] == pytest.approx(
+            max(d["base_bpm"], (216, 240, 270)[zone])
+        )
+        assert d["base_bpm"] * d["target_speed"] == pytest.approx((228, 258, 282)[zone])
+        assert (
+            d["min_acc"],
+            d["max_gallops"],
+            d["max_doubles"],
+            d["pass_max_misses"],
+            d["drop_min_misses"],
+        ) == ((0.97, 1, 0, 3, 10), (0.96, 0, 0, 3, 8), (0.96, 0, 0, 2, 6))[zone]
+
+
+def test_stamina_rejects_short_runs_and_scales_goal(tmp_path, cli):
+    state = tmp_path / "osu-coach"
+    db = connect(state / "activity.db")
+    args = (
+        "drills",
+        "--mode",
+        "stamina",
+        "--mods",
+        "NM",
+        "--target-bpm",
+        "260",
+        "--count",
+        "7",
+    )
+    for n in range(3):
+        stream_map(tmp_path, db, n, 200, 31)
+    with pytest.raises(SystemExit, match="Zone 1"):
+        cli(*args)
+    for n in range(2):
+        stream_map(tmp_path, db, n, 200, 32)
+    cli(*args)
+    queue = json.loads((state / "drills.json").read_text())["drills"]
+    assert len(queue) == 7 and all(d["mods"] == [] for d in queue)
+    assert queue[-1]["start_speed"] == 1.3
+    assert queue[-1]["target_bpm"] == 260
+
+
 def test_report_tracks_completed_attempts_once(tmp_path, cli):
     state = tmp_path / "osu-coach"
     state.mkdir()

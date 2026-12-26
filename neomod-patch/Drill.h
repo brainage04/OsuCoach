@@ -12,6 +12,10 @@ struct Section {
     std::string id, md5;
     int start, end, pass, drop;
     float initial, target, step;
+    int max_gallops = 0, max_doubles = 0;
+    float min_acc = 0.f;
+    bool hidden = true;
+    int zone = 0;
 };
 
 enum class Result { Up, Repeat, Down, Cleared };
@@ -19,13 +23,16 @@ struct Progress {
     Result result;
     float speed;
 };
-inline Progress advance(const Section &s, float speed, int misses) {
-    constexpr float tolerance = .001f;
+inline Progress advance(const Section &s, float speed, int misses, int gallops, int doubles, float acc) {
+    constexpr float tolerance = .001f, accuracyDrop = .02f;
+    if(misses >= s.drop || (s.max_gallops > 0 && gallops > s.max_gallops) ||
+       (s.max_doubles > 0 && doubles > s.max_doubles) || acc < std::nextafter(s.min_acc - accuracyDrop, 0.f))
+        return {Result::Down, std::max(1.f, speed - s.step)};
+    if(acc < s.min_acc) return {Result::Repeat, speed};
     if(misses <= s.pass) {
         if(speed + tolerance >= s.target) return {Result::Cleared, speed};
         return {Result::Up, std::min(s.target, speed + s.step)};
     }
-    if(misses >= s.drop) return {Result::Down, std::max(1.f, speed - s.step)};
     return {Result::Repeat, speed};
 }
 

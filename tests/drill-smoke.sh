@@ -51,6 +51,11 @@ md5=$(md5sum "$chart" | cut -d' ' -f1)
 cat > "$proof/queue.json" <<EOF
 {"version":1,"voice_callouts":true,"drills":[{"id":"timing","md5":"$md5","title":"Timing","diff":"Alternating","focus":"aim_left_early","start_ms":30000,"end_ms":40000,"mods":["HD"],"start_speed":1.35,"target_speed":1.50,"step":0.05,"pass_max_misses":1,"drop_min_misses":4}]}
 EOF
+if [[ $mode == stamina ]]; then
+  jq '.drills[0] += {focus:"stamina_z1", mods:[], min_acc:0.97, max_gallops:1,
+      max_doubles:0, pass_max_misses:20, drop_min_misses:21}' "$proof/queue.json" > "$proof/stamina.json"
+  mv "$proof/stamina.json" "$proof/queue.json"
+fi
 # The X server, input, game and capture all live inside a new namespace without host audio devices or sockets.
 env -u PULSE_SERVER -u PIPEWIRE_RUNTIME_DIR bwrap --unshare-all --die-with-parent --clearenv \
   --ro-bind /nix /nix --ro-bind /bin/sh /bin/sh --ro-bind /run/opengl-driver /run/opengl-driver \
@@ -68,7 +73,7 @@ trap 'kill "$xpid"' EXIT
 for ((i=0; i<100; ++i)); do [[ -s display ]] && break; sleep .05; done
 [[ -s display ]]
 args=()
-if [[ $MODE == drill ]]; then args=(--drill /practice/queue.json --drill-log /practice/drills.jsonl); fi
+if [[ $MODE == drill || $MODE == stamina ]]; then args=(--drill /practice/queue.json --drill-log /practice/drills.jsonl); fi
 "$CLIENT/neomod" -datadir /practice -multi -gl -width 1280 -height 720 "${args[@]}" > game.log 2>&1 &
 pid=$!
 trap 'kill "$pid" "$xpid" 2>/dev/null || true' EXIT
@@ -76,7 +81,7 @@ shot() { ffmpeg -nostdin -loglevel error -f x11grab -video_size 1280x720 -i :71 
 sleep 3
 kill -0 "$pid"
 shot startup
-if [[ $MODE == drill ]]; then
+if (( ${#args[@]} )); then
   for ((i=0; i<34; ++i)); do
     xdotool mousemove 640 360 sleep .065 mousemove 805 380 sleep .055
   done &
@@ -93,5 +98,9 @@ if [[ $MODE == drill ]]; then
   sleep .5
   shot exit
   jq -e 'select(.drill_id == "timing" and .result == "step_down" and .speed == 1.35 and .misses == 20 and .aim_left_early > 0)' drills.jsonl
+  if [[ $MODE == stamina ]]; then
+    jq -e 'select(.zone == 1 and .acc == 0 and .gallop_events == 0)' drills.jsonl
+    grep -F 'ZONE 1 1/1   NF V2' game.log
+  fi
 fi
 SANDBOX
