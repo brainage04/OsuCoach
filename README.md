@@ -31,6 +31,8 @@ Run the sensor state model with `PYTHONPATH=src bun test tests/player.test.js` a
 osu-coach ingest
 osu-coach session --last
 osu-coach report --days 30
+osu-coach forensics --last
+osu-coach forensics --title "Blue" --limit 6
 osu-coach suggest --mode hybrid --count 15
 osu-coach watch
 ```
@@ -57,5 +59,9 @@ Point the camera down at a contrasting surface with your wrists at the bottom. S
 Gallop compares odd and even intervals below 120 ms. Ratios near 1 indicate even taps. Tap RMS compares late impacts with early ones. Quiet gaps over eight seconds and sudden silhouette shifts are clues, not measurements of breathing, tension or grip. Background noise, lighting and other objects can distort them. Replay comparisons use log seeks and a two-second window before misses.
 
 ## Reading the report
+
+`ingest` and `watch` backfill saved manual replays automatically. `forensics` compares plays of the same difficulty at the same rate and circle size. Rolling UR uses 15 seconds of active play. Breaks, spinners, gaps over 1.5 seconds and time outside the map do not count toward travel or extra taps. The path ratio compares cursor travel with straight lines between heads, so slider movement can raise it even on a clean play.
+
+`miss_events` stores estimated causes by score and zero-based object index. Offsets use real milliseconds. `replay_analysis.mash_events` lists each burst as `[start map ms, end map ms, taps]`. A burst flags excess taps or erratic timing. It cannot tell whether you mashed intentionally.
 
 Logs show overlay openings, not the settings on every abandoned run. The session counts attempts on known standard maps. A chain ends at results or a map change. Replay timing uses circle and slider heads. Stacking, slider paths and notelock can affect the estimates. Slider breaks count recorded tick misses and combo breaks. The FC estimate converts misses to 300s and restores combo and slider hits in rosu-pp-py. It is not a prediction of awarded pp.

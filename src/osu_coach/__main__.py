@@ -6,7 +6,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .coach import MODES, report, suggest
+from .coach import MODES, forensic_lines, report, sample, suggest
 from .logs import ingest_logs
 from .realm import SnapshotChanged, ingest_realm, running, sync
 from .replay import backfill
@@ -78,6 +78,7 @@ def main():
         "sensors-check",
         "session",
         "report",
+        "forensics",
         "suggest",
         "sync-collection",
     ):
@@ -113,6 +114,13 @@ def main():
             else:
                 cmd.set_defaults(keep_clips=False)
                 cmd.add_argument("--seconds", type=positive, default=2)
+        if action == "forensics":
+            selection = cmd.add_mutually_exclusive_group()
+            selection.add_argument(
+                "--last", dest="limit", action="store_const", const=1
+            )
+            selection.add_argument("--limit", type=positive)
+            cmd.add_argument("--title")
         if action in ("session", "report"):
             period = cmd.add_mutually_exclusive_group()
             period.add_argument(
@@ -169,6 +177,10 @@ def main():
                     print(
                         table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
                     )
+        elif args.action == "forensics":
+            print(
+                "\n".join(forensic_lines(sample(db, user, ""), args.limit, args.title))
+            )
         elif args.action in ("session", "report"):
             session = None
             if args.days:

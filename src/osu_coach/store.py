@@ -1,6 +1,16 @@
 import sqlite3
 from pathlib import Path
 
+ANALYSIS_FIELDS = {
+    "REAL": """drain_time_s wasted_tap_pct k1_share osr_gallop_ratio actual_cursor_px
+        optimal_cursor_px cursor_path_ratio wasted_cursor_px mean_jump_perp_px
+        mean_circle_dwell_ms window_ur_std late_early_ur_ratio""",
+    "INTEGER": """required_taps active_taps wasted_taps k1_taps k2_taps doubletap_count
+        mash_burst_count mash_tap_count isolated_misses cascade_misses edge_graze_misses
+        aim_left_early_misses tap_early_misses spatial_misses""",
+    "TEXT": "mash_events",
+}
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -13,6 +23,12 @@ CREATE TABLE IF NOT EXISTS beatmaps(md5_hash TEXT PRIMARY KEY,beatmap_id INTEGER
 CREATE TABLE IF NOT EXISTS scores(score_key TEXT PRIMARY KEY,md5_hash TEXT,user_id INTEGER,played_at TEXT,passed INTEGER,rank TEXT,accuracy REAL,max_combo INTEGER,total_score INTEGER,count_300 INTEGER,count_100 INTEGER,count_50 INTEGER,count_miss INTEGER,count_slider_tick_miss INTEGER,count_slider_end_miss INTEGER,mods_json TEXT,effective_rate REAL,effective_cs REAL,effective_ar REAL,replay_file_hash TEXT,online_id INTEGER,is_submitted INTEGER,legacy INTEGER,stats TEXT,maximum TEXT,manual INTEGER);
 CREATE TABLE IF NOT EXISTS replay_analysis(score_key TEXT PRIMARY KEY REFERENCES scores ON DELETE CASCADE,ur REAL,mean_error_ms REAL,early_count INTEGER,late_count INTEGER,aim_misses INTEGER,tap_misses INTEGER,sliderbreaks INTEGER,mean_aim_miss_px REAL,undershoot_misses INTEGER,overshoot_misses INTEGER,misses_early_q INTEGER,misses_mid_q INTEGER,misses_late_q INTEGER,rosu_total_pp REAL,rosu_aim_pp REAL,rosu_speed_pp REAL,rosu_acc_pp REAL,rosu_if_fc_pp REAL,rosu_csr_gap_pp REAL,effective_bpm REAL,effective_sr REAL,full_combo INTEGER,segments TEXT);
 CREATE TABLE IF NOT EXISTS profile_snapshots(captured_at TEXT,user_id INTEGER,global_rank INTEGER,pp REAL,accuracy REAL,play_count INTEGER,PRIMARY KEY(captured_at,user_id));
+CREATE TABLE IF NOT EXISTS miss_events(
+    score_key TEXT REFERENCES replay_analysis ON DELETE CASCADE, object_index INTEGER,
+    map_time_ms REAL, real_time_s REAL, drain_pct REAL, object_kind TEXT,
+    spacing_px REAL, turn_angle_deg REAL, pattern_kind TEXT, min_cursor_d_px REAL,
+    min_cursor_dt_ms REAL, tap_dt_ms REAL, tap_d_px REAL, cause TEXT, direction TEXT,
+    cascade_id INTEGER, cascade_len INTEGER, PRIMARY KEY(score_key,object_index));
 CREATE INDEX IF NOT EXISTS played ON scores(played_at);
 CREATE INDEX IF NOT EXISTS attempts ON play_attempts(start_ts);
 CREATE TABLE IF NOT EXISTS sensor_analysis(
@@ -35,6 +51,13 @@ def connect(path: Path):
     db = sqlite3.connect(path, timeout=30)
     db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = {r["name"] for r in db.execute("PRAGMA table_info(replay_analysis)")}
+        for kind, fields in ANALYSIS_FIELDS.items():
+            for name in fields.split():
+                if name not in existing:
+                    db.execute(f"ALTER TABLE replay_analysis ADD COLUMN {name} {kind}")
     return db
 
 
