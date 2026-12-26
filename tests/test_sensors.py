@@ -179,7 +179,8 @@ def test_no_cam_still_records_mic(tmp_path, monkeypatch, capsys):
     assert stream.closed and results.get_nowait()[-1]["tap_count"] == 0
 
 
-def test_live_clock_pauses_and_seeks():
+@pytest.mark.parametrize("seek", [9100, 9100.5, -125.25])
+def test_live_clock_pauses_and_seeks(seek):
     player = LivePlayer()
 
     def feed(t, message):
@@ -194,11 +195,11 @@ def test_live_clock_pauses_and_seeks():
     assert feed(3, go) is None
     assert feed(4, "OsuScreenStack#1(depth:6) entered SoloPlayer#1") is None
     assert feed(5, go) == 5
-    assert feed(6, "GameplayClockContainer seeking to 9100") == 5
+    assert feed(6, f"GameplayClockContainer seeking to {seek}") == 5
     assert (
         feed(7, "GameplayClockContainer stopped via call to StopGameplayClock") is None
     )
     assert feed(10, go) == 10
-    assert player.position(11) == 3 and player.clock == [(1, 9100)]
+    assert player.position(11) == 3 and player.clock == [(1, seek)]
     assert feed(12, "OsuScreenStack#1(depth:6) suspended SoloPlayer#1") is None
     assert feed(13, go) is None
