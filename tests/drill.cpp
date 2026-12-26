@@ -1,6 +1,7 @@
 #include "../neomod-patch/Drill.h"
 #include <cassert>
 #include <cstdio>
+#include <random>
 
 using namespace drill;
 
@@ -34,6 +35,22 @@ int main(int argc, char **argv) {
     assert(advance(stamina, 1.50f, 0, 0, 0, .95f).result == Result::Repeat);
     assert(advance(stamina, 1.50f, 0, 0, 0, .949f).result == Result::Down);
     assert(advance(stamina, 1.50f, 10, 0, 0, .96f).result == Result::Down);
+    Attempt jitter;
+    std::mt19937 rng(270);
+    for(int i = 0; i < 330; ++i) {
+        const int offset = int(rng() % 29) - 14;
+        const int ms = int(std::round(i * 15000. / 270)) + offset;
+        jitter.press({{ms, {0, 0}}, ms, bool(i % 2)});
+    }
+    assert(jitter.gallopWindows > 0);
+    assert(advance(strict, 1.50f, 0, jitter.gallops, jitter.doubles, 1.f).result == Result::Cleared);
+    Attempt uneven;
+    for(int i = 0; i < 16; ++i) {
+        const int ms = i * 56 + (i % 2) * 10;
+        uneven.press({{ms, {0, 0}}, ms, bool(i % 2)});
+    }
+    assert(advance(strict, 1.50f, 0, uneven.gallops, uneven.doubles, 1.f).result == Result::Down);
+    assert(advance(stamina, 1.35f, 0, uneven.gallops, uneven.doubles, 1.f).result == Result::Up);
     Attempt stream;
     auto play = [&](int first, int late) {
         for(int i = first; i < first + 20; ++i) {
