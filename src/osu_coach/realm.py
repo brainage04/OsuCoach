@@ -80,7 +80,7 @@ def asset(data, digest):
 
 
 def options(mods):
-    da = next((m.get("settings", {}) for m in mods if m["acronym"] == "DA"), {})
+    da = next(((m.get("settings") or {}) for m in mods if m["acronym"] == "DA"), {})
     return dict(
         mods=mods,
         **{
@@ -97,11 +97,10 @@ def options(mods):
 
 
 def score_fields(row, b):
-    row["played_at"] = (
-        datetime.fromisoformat(row["played_at"])
-        .astimezone(UTC)
-        .strftime("%Y-%m-%d %H:%M:%S.%f")
-    )
+    dt = datetime.fromisoformat(row["played_at"])
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    row["played_at"] = dt.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
     row["mods_json"] = row["mods_json"] or "[]"
     mods = json.loads(row["mods_json"])
     row["manual"] = not any(
@@ -113,7 +112,7 @@ def score_fields(row, b):
     row.update(
         effective_rate=attrs.clock_rate, effective_cs=attrs.cs, effective_ar=attrs.ar
     )
-    stats = json.loads(row["stats"])
+    stats = json.loads(row["stats"] or "{}")
     maximum = json.loads(row["maximum"] or "{}")
     for name, key in [
         ("300", "great"),
@@ -139,7 +138,12 @@ def ingest_realm(db, data):
         before = live.stat()
         shutil.copyfile(live, snapshot)
         after = live.stat()
-        if (after.st_ino, after.st_ctime_ns) != (before.st_ino, before.st_ctime_ns):
+        if (after.st_ino, after.st_ctime_ns, after.st_mtime_ns, after.st_size) != (
+            before.st_ino,
+            before.st_ctime_ns,
+            before.st_mtime_ns,
+            before.st_size,
+        ):
             raise SnapshotChanged("Realm changed during snapshot")
         result = subprocess.run(bridge(snapshot), stdout=subprocess.PIPE, check=True)
     with db:
@@ -147,11 +151,12 @@ def ingest_realm(db, data):
         for line in result.stdout.splitlines():
             row = json.loads(line)
             if "score_key" not in row:
-                row["available"] = (
-                    row["available"]
-                    and bool(row["osu_file_hash"])
-                    and asset(data, row["osu_file_hash"]).is_file()
-                )
+                file_hash = row.get("osu_file_hash")
+                try:
+                    has_asset = bool(file_hash) and asset(data, file_hash).is_file()
+                except ValueError:
+                    has_asset = False
+                row["available"] = bool(row["available"] and has_asset)
                 save(db, "beatmaps", row)
                 continue
             b = db.execute(

@@ -25,7 +25,7 @@ static void Run(string[] args)
     var handle = typeof(Realm).GetField("SharedRealmHandle", flags).GetValue(snapshot);
     var version = (ulong)handle.GetType().GetMethod("GetSchemaVersion", flags).Invoke(handle, null);
     snapshot.Dispose();
-    var hashes = JsonSerializer.Deserialize<string[]>(Console.In.ReadToEnd());
+    var hashes = JsonSerializer.Deserialize<string[]>(Console.In.ReadToEnd()) ?? [];
     if (hashes.Length == 0 || hashes.Distinct().Count() != hashes.Length) throw new Exception("Expected distinct practice maps");
     using var db = Realm.GetInstance(new RealmConfiguration(path) { IsDynamic = true, SchemaVersion = version });
     var missing = hashes.ToHashSet();
