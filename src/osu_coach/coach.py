@@ -15,7 +15,8 @@ REBUILD_RATES = (1.35, 1.45, 1.5)
 
 def da(row):
     return any(
-        "circle_size" in m.get("settings", {}) for m in json.loads(row["mods_json"])
+        "circle_size" in (m.get("settings") or {})
+        for m in json.loads(row["mods_json"] or "[]")
     )
 
 
@@ -23,8 +24,8 @@ def mods_text(row):
     return (
         " ".join(
             m["acronym"]
-            + "".join(f" {k}={v}" for k, v in m.get("settings", {}).items())
-            for m in json.loads(row["mods_json"])
+            + "".join(f" {k}={v}" for k, v in (m.get("settings") or {}).items())
+            for m in json.loads(row["mods_json"] or "[]")
         )
         or "NM"
     )
@@ -76,6 +77,8 @@ def attempts_summary(attempts):
 def groups(rows, key, width):
     buckets = defaultdict(list)
     for r in rows:
+        if r[key] is None:
+            continue
         buckets[int(r[key] // width) * width].append(r)
     return sorted(buckets.items())
 
@@ -172,7 +175,10 @@ def report(db, user, since, rotation, detail, session=None):
         (
             r
             for r in measured
-            if r["passed"] and not r["full_combo"] and r["count_miss"] <= 3
+            if r["passed"]
+            and not r["full_combo"]
+            and r["count_miss"] <= 3
+            and r["rosu_csr_gap_pp"] is not None
         ),
         key=lambda r: r["rosu_csr_gap_pp"],
         reverse=True,
@@ -188,13 +194,19 @@ def report(db, user, since, rotation, detail, session=None):
         for bid in rotation:
             plays = [r for r in normal if r["beatmap_id"] == bid and r["manual"]]
             if plays:
-                lines.append(
-                    f"- {plays[0]['label']}: first → latest, "
-                    + " → ".join(
-                        f"{r['accuracy']:.2%}, {r['count_miss']} misses"
-                        for r in (plays[-1], plays[0])
+                if len(plays) == 1:
+                    r = plays[0]
+                    lines.append(
+                        f"- {r['label']}: latest, {r['accuracy']:.2%}, {r['count_miss']} misses"
                     )
-                )
+                else:
+                    lines.append(
+                        f"- {plays[0]['label']}: first → latest, "
+                        + " → ".join(
+                            f"{r['accuracy']:.2%}, {r['count_miss']} misses"
+                            for r in (plays[-1], plays[0])
+                        )
+                    )
         if lines[-1] == "":
             lines.append("No normal-CS scores on the rotation yet.")
     if not detail:
@@ -221,7 +233,14 @@ def report(db, user, since, rotation, detail, session=None):
     lines += ["", "## Aim", ""]
     for key in ("effective_cs", "effective_ar", "effective_sr"):
         for low, group in groups(measured, key, 1):
-            heads = sum(s["heads"] for r in group for s in json.loads(r["segments"]))
+            heads = sum(
+                s["heads"]
+                for r in group
+                if r["segments"]
+                for s in json.loads(r["segments"])
+            )
+            if not heads:
+                continue
             misses = sum(r["aim_misses"] for r in group)
             distance = sum(
                 (r["mean_aim_miss_px"] or 0) * r["aim_misses"] for r in group
@@ -232,7 +251,13 @@ def report(db, user, since, rotation, detail, session=None):
             )
     lines += ["", "## Stamina", ""]
     for i, label in enumerate(("Opening quarter", "Middle half", "Last quarter")):
-        segments = [json.loads(r["segments"])[i] for r in measured]
+        segments = [
+            parsed[i]
+            for r in measured
+            if r["segments"]
+            for parsed in (json.loads(r["segments"]),)
+            if len(parsed) > i
+        ]
         heads = sum(s["heads"] for s in segments)
         misses = sum(s["misses"] for s in segments)
         if heads:
@@ -256,8 +281,20 @@ def report(db, user, since, rotation, detail, session=None):
 
 
 def suggest(db, user, rotation, count, mode):
+    if mode not in MODES:
+        raise ValueError(f"Unsupported mode: {mode}")
+    if count <= 0:
+        return []
     history = [r for r in sample(db, user, "") if r["manual"]]
-    recent = [r for r in history if r["passed"] and r["effective_bpm"]][:RECENT_PLAYS]
+    recent = [
+        r
+        for r in history
+        if r["passed"]
+        and r["effective_bpm"] is not None
+        and r["effective_bpm"] > 0
+        and r["sr_nomod"] is not None
+        and r["effective_cs"] is not None
+    ][:RECENT_PLAYS]
     if not recent:
         raise ValueError("No analysed manual passes for this player")
     target = median(r["sr_nomod"] for r in recent)

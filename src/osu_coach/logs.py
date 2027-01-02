@@ -43,10 +43,12 @@ def ingest_logs(db, folder):
                     break
                 line = raw.decode("utf-8", errors="replace").strip()
                 if line.startswith("Running osu "):
-                    db.execute(
-                        "UPDATE sessions SET version=? WHERE session_id=?",
-                        (line.split()[2], session),
-                    )
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        db.execute(
+                            "UPDATE sessions SET version=? WHERE session_id=?",
+                            (parts[2], session),
+                        )
                 if not re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", line):
                     continue
                 ts = line[:19]
@@ -80,6 +82,20 @@ def event(db, session, s, ts, line):
     elif "UserModSelectOverlay" in line:
         kind = "mod_overlay"
     elif "entered SoloPlayer" in line:
+        if s["active"]:
+            end = s.pop("stop", ts)
+            duration = max(
+                0.0,
+                (
+                    datetime.fromisoformat(end) - datetime.fromisoformat(s["start_play"])
+                ).total_seconds(),
+            )
+            db.execute(
+                "UPDATE play_attempts SET end_ts=?,duration_s=?,outcome='quit' WHERE id=?",
+                (end, duration, s["active"]),
+            )
+        else:
+            s.pop("stop", None)
         s["in_player"] = True
         s.pop("stop", None)
         s["active"] = None
@@ -112,9 +128,12 @@ def event(db, session, s, ts, line):
             return
         kind = "results_screen" if results else "play_stop"
         end = s.pop("stop", ts)
-        duration = (
-            datetime.fromisoformat(end) - datetime.fromisoformat(s["start_play"])
-        ).total_seconds()
+        duration = max(
+            0.0,
+            (
+                datetime.fromisoformat(end) - datetime.fromisoformat(s["start_play"])
+            ).total_seconds(),
+        )
         db.execute(
             "UPDATE play_attempts SET end_ts=?,duration_s=?,outcome=? WHERE id=?",
             (end, duration, "results" if results else "quit", s["active"]),

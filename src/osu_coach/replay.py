@@ -17,6 +17,13 @@ LEFT, RIGHT = 0b0101, 0b1010
 SEED = -12345
 
 
+def _read_exact(stream, size):
+    data = stream.read(size)
+    if len(data) != size:
+        raise ValueError("Truncated replay data")
+    return data
+
+
 def read_string(stream):
     marker = stream.read(1)
     if marker == b"\0":
@@ -25,41 +32,62 @@ def read_string(stream):
         raise ValueError("Invalid replay string")
     size = 0
     for shift in range(0, 35, 7):
-        byte = int.from_bytes(stream.read(1))
+        raw_byte = stream.read(1)
+        if not raw_byte:
+            raise ValueError("Truncated replay string length")
+        byte = raw_byte[0]
         size |= (byte & 127) << shift
         if byte < 128 and size <= MAX_REPLAY_BYTES:
-            return stream.read(size)
+            return _read_exact(stream, size)
     raise ValueError("Invalid replay string length")
 
 
 def frames(stream, digest):
     if stream.read(1) != b"\0":
         raise ValueError("Expected osu!standard replay")
-    stream.read(4)
-    if read_string(stream).decode().lower() != digest.lower():
+    _read_exact(stream, 4)
+    replay_digest = read_string(stream)
+    try:
+        replay_digest = replay_digest.decode()
+    except UnicodeDecodeError as error:
+        raise ValueError("Invalid beatmap hash in replay") from error
+    if replay_digest.lower() != digest.lower():
         raise ValueError("Beatmap and replay hashes differ")
     read_string(stream)
     read_string(stream)
-    stream.read(struct.calcsize("<6HiHBi"))
+    _read_exact(stream, struct.calcsize("<6HiHBi"))
     read_string(stream)
-    stream.read(8)
-    (size,) = struct.unpack("<i", stream.read(4))
+    _read_exact(stream, 8)
+    (size,) = struct.unpack("<i", _read_exact(stream, 4))
     if not 0 < size <= MAX_REPLAY_BYTES:
         raise ValueError("Invalid compressed replay size")
     decoder = lzma.LZMADecompressor(memlimit=MAX_REPLAY_BYTES)
-    raw = decoder.decompress(stream.read(size), max_length=MAX_REPLAY_BYTES)
+    raw = decoder.decompress(_read_exact(stream, size), max_length=MAX_REPLAY_BYTES)
     if not decoder.eof:
         raise ValueError("Incomplete or oversized replay")
+    body = raw.rstrip(b",")
+    if not body:
+        return
     time = previous = 0
-    for frame in raw.rstrip(b",").split(b","):
-        delta, x, y, keys = frame.split(b"|")
-        delta = round(float(delta))
+    for frame in body.split(b","):
+        if not frame:
+            continue
+        raw_delta, raw_x, raw_y, keys = frame.split(b"|")
+        delta_value = float(raw_delta)
+        x_value, y_value = float(raw_x), float(raw_y)
+        if not (
+            math.isfinite(delta_value)
+            and math.isfinite(x_value)
+            and math.isfinite(y_value)
+        ):
+            raise ValueError("Invalid replay frame")
+        delta = round(delta_value)
         if delta == SEED:
             continue
         time += delta
         keys = int(keys)
         down = int(bool(keys & LEFT)) | (int(bool(keys & RIGHT)) << 1)
-        yield time, float(x), float(y), down & ~previous
+        yield time, x_value, y_value, down & ~previous
         previous = down
 
 
@@ -70,7 +98,16 @@ def presses(stream, digest):
 
 
 def timing(objects, clicks, drain, cursor, window, cs, miss_count):
+    objects = sorted(objects, key=lambda obj: obj.time)
+    if not objects:
+        raise ValueError("No circle or slider heads")
+    clicks = sorted(clicks, key=lambda click: click[0])
     rate = drain.rate
+    if rate <= 0:
+        raise ValueError("Clock rate must be positive")
+    if window < 0:
+        raise ValueError("Hit window must be non-negative")
+    miss_count = max(0, miss_count)
     radius = 54.4 - 4.48 * cs
     hits, samples, hit_errors = [], [], {}
     times = [p[0] for p in clicks]
@@ -196,40 +233,47 @@ def analyse(row, raw, stream):
     beatmap = rosu.Beatmap(bytes=raw)
     if beatmap.mode != rosu.GameMode.Osu or beatmap.is_suspicious():
         raise ValueError("Unsupported beatmap")
-    mods = json.loads(row["mods_json"])
+    mods = json.loads(row["mods_json"] or "[]") or []
     args = options(mods)
     attrs = rosu.BeatmapAttributesBuilder(
         **({"ar": beatmap.ar, "od": beatmap.od, "cs": beatmap.cs} | args)
     ).build()
-    stats = json.loads(row["stats"])
+    stats = json.loads(row["stats"] or "{}") or {}
+    counts = {
+        name: max(0, int(row[name] or 0))
+        for name in ("count_300", "count_100", "count_50", "count_miss")
+    }
+    max_combo = max(0, int(row["max_combo"] or 0))
     settings = dict(**args, lazer=not row["legacy"])
     if not row["passed"]:
-        settings["passed_objects"] = sum(
-            row[k] for k in ("count_300", "count_100", "count_50", "count_miss")
-        )
+        settings["passed_objects"] = sum(counts.values())
     diff = rosu.Difficulty(**settings).calculate(beatmap)
     play = rosu.Performance(
         **settings,
-        n300=row["count_300"],
-        n100=row["count_100"],
-        n50=row["count_50"],
-        misses=row["count_miss"],
-        combo=row["max_combo"],
-        large_tick_hits=stats.get("large_tick_hit", 0),
-        small_tick_hits=stats.get("small_tick_hit", 0),
-        slider_end_hits=stats.get("slider_tail_hit", 0),
+        n300=counts["count_300"],
+        n100=counts["count_100"],
+        n50=counts["count_50"],
+        misses=counts["count_miss"],
+        combo=max_combo,
+        large_tick_hits=stats.get("large_tick_hit") or 0,
+        small_tick_hits=stats.get("small_tick_hit") or 0,
+        slider_end_hits=stats.get("slider_tail_hit") or 0,
     ).calculate(diff)
     fc = rosu.Performance(
         **settings,
-        n300=row["count_300"] + row["count_miss"],
-        n100=row["count_100"],
-        n50=row["count_50"],
+        n300=counts["count_300"] + counts["count_miss"],
+        n100=counts["count_100"],
+        n50=counts["count_50"],
         misses=0,
         combo=diff.max_combo,
     ).calculate(diff)
     result = dict(
         score_key=row["score_key"],
-        sliderbreaks=row["count_slider_tick_miss"] + stats.get("combo_break", 0),
+        sliderbreaks=max(
+            0,
+            int(row["count_slider_tick_miss"] or 0)
+            + int(stats.get("combo_break") or 0),
+        ),
         rosu_total_pp=play.pp,
         rosu_aim_pp=play.pp_aim,
         rosu_speed_pp=play.pp_speed,
@@ -238,18 +282,20 @@ def analyse(row, raw, stream):
         rosu_csr_gap_pp=fc.pp - play.pp,
         effective_bpm=row["bpm"] * attrs.clock_rate,
         effective_sr=diff.stars,
-        full_combo=row["passed"]
-        and row["max_combo"] == diff.max_combo
-        and not row["count_miss"],
+        full_combo=bool(
+            row["passed"]
+            and max_combo == diff.max_combo
+            and not counts["count_miss"]
+        ),
     )
     if row["manual"]:
+        limit = None if row["passed"] else settings["passed_objects"]
         objects, blocks = fx.chart(
             raw,
             any(m["acronym"] == "HR" for m in mods),
-            settings.get("passed_objects"),
+            limit,
             beatmap.slider_multiplier,
         )
-        drain = fx.Drain(objects, blocks, attrs.clock_rate)
         path, clicks = [], []
         for t, x, y, pressed in frames(stream, row["md5_hash"]):
             path.append((t, x, y))
@@ -258,17 +304,18 @@ def analyse(row, raw, stream):
             for key in (1, 2):
                 if pressed & key:
                     clicks.append((t, x, y, key))
-        result.update(
-            timing(
-                objects,
-                clicks,
-                drain,
-                fx.Cursor(path),
-                attrs.od_meh_hit_window * attrs.clock_rate,
-                attrs.cs,
-                row["count_miss"],
+        if objects:
+            result.update(
+                timing(
+                    objects,
+                    clicks,
+                    fx.Drain(objects, blocks, attrs.clock_rate),
+                    fx.Cursor(path),
+                    attrs.od_meh_hit_window * attrs.clock_rate,
+                    attrs.cs,
+                    counts["count_miss"],
+                )
             )
-        )
     return result
 
 

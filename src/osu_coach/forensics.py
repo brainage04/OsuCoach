@@ -35,21 +35,30 @@ class Head:
 
 def chart(raw, flip, limit, multiplier):
     section = None
+    seen_hit_objects = False
     objects, blocks, points = [], [], []
     beat, velocity = None, 1
     point = index = 0
+    if limit is not None:
+        limit = max(0, limit)
     for line in raw.splitlines():
         line = line.strip()
         if not line or line.startswith(b"//"):
             continue
         if line.startswith(b"["):
             section = line
+            if section == b"[HitObjects]":
+                seen_hit_objects = True
         elif section == b"[Events]":
             parts = line.split(b",")
             if parts[0] in (b"2", b"Break"):
+                if len(parts) < 3:
+                    raise ValueError("Invalid event")
                 blocks.append((float(parts[1]), float(parts[2])))
         elif section == b"[TimingPoints]":
             parts = line.split(b",")
+            if len(parts) < 2:
+                raise ValueError("Invalid timing point")
             length = float(parts[1])
             points.append((float(parts[0]), length))
             if beat is None and length > 0:
@@ -58,9 +67,13 @@ def chart(raw, flip, limit, multiplier):
             if limit is not None and index >= limit:
                 break
             parts = line.split(b",")
+            if len(parts) < 4:
+                raise ValueError("Invalid hit object")
             x, y, t = map(float, parts[:3])
             kind = int(parts[3])
             if kind & SPINNER:
+                if len(parts) < 6:
+                    raise ValueError("Invalid spinner")
                 blocks.append((t, float(parts[5].split(b":")[0])))
             elif kind & (CIRCLE | SLIDER):
                 end = t
@@ -91,13 +104,18 @@ def chart(raw, flip, limit, multiplier):
                     )
                 )
             index += 1
-    if not objects:
-        raise ValueError("No circle or slider heads")
+    if not seen_hit_objects:
+        raise ValueError("Missing hit objects")
     return objects, blocks
 
 
 class Drain:
     def __init__(self, objects, blocks, rate):
+        if rate <= 0:
+            raise ValueError("Clock rate must be positive")
+        objects = sorted(objects, key=lambda obj: obj.time)
+        if not objects:
+            raise ValueError("No circle or slider heads")
         self.rate = rate
         self.starts, self.ends, self.offsets = [], [], []
         self.total = 0
@@ -128,6 +146,7 @@ class Drain:
 
 class Cursor:
     def __init__(self, frames):
+        frames = sorted(frames, key=lambda frame: frame[0])
         if not frames:
             raise ValueError("Replay has no cursor frames")
         self.times, self.x, self.y = np.asarray(frames).T.copy()
@@ -269,7 +288,7 @@ def tapping(objects, taps, drain, errors):
         if part is None:
             raise ValueError("Hit object inside a break or spinner")
         notes[part].append(obj.time)
-    for t, _, _, key in taps:
+    for t, _, _, key in sorted(taps, key=lambda tap: tap[0]):
         hit = errors.get((t, key))
         part = hit[0] if hit else drain.segment(t)
         if part is not None:

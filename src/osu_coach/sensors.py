@@ -10,7 +10,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from queue import SimpleQueue
 
 from .features import FPS, HEIGHT, RATE, WIDTH, audio, camera
@@ -244,6 +243,7 @@ class LivePlayer:
 def follow(folder, args, done, results):
     player = LivePlayer()
     source = None
+    offset = 0
     active = pidfd = None
     clips = {}
     with ThreadPoolExecutor(max_workers=1) as worker:
