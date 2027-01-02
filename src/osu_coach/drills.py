@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import tempfile
 from collections import Counter, defaultdict
@@ -95,12 +96,16 @@ def candidates(db, user):
 def section_start(data, row, start, focus):
     raw = asset(data, row["osu_file_hash"]).read_bytes()
     tags = next((line for line in raw.splitlines() if line.startswith(b"Tags:")), b"")
-    if EXCLUDED.search(f"{row['title']} {row['version']} {tags.decode('utf-8')}"):
+    if EXCLUDED.search(
+        f"{row['title']} {row['version']} {tags.decode('utf-8', errors='replace')}"
+    ):
         return None
     beatmap = rosu.Beatmap(bytes=raw)
     if beatmap.mode != rosu.GameMode.Osu:
         return None
     objects, _ = chart(raw, False, None, beatmap.slider_multiplier)
+    if not objects:
+        return None
     window = rosu.BeatmapAttributesBuilder(od=beatmap.od).build().od_meh_hit_window
     last_judgement = int(objects[-1].end + window) + 1
     start = min(start, last_judgement - WINDOW_MS)
@@ -173,6 +178,8 @@ class Zone:
 
 
 def stream_runs(objects, tempos):
+    if not tempos or len(objects) < 2:
+        return
     point = first = 0
     for i, (a, b) in enumerate(pairwise(objects)):
         while point + 1 < len(tempos) and tempos[point + 1][0] <= a.time:
@@ -216,11 +223,19 @@ def stamina(db, data, count, target_bpm):
         for line in raw.partition(b"[TimingPoints]")[2].split(b"[", 1)[0].splitlines():
             if not line.strip() or line.lstrip().startswith(b"//"):
                 continue
-            offset, length, *_ = line.split(b",")
-            beat = float(length)
+            parts = line.split(b",")
+            if len(parts) < 2:
+                continue
+            try:
+                offset = float(parts[0])
+                beat = float(parts[1])
+            except ValueError:
+                continue
+            if not (math.isfinite(offset) and math.isfinite(beat)):
+                continue
             if beat > 0 and (not tempos or tempos[-1][1] != beat):
-                tempos.append((float(offset), beat))
-        if not any(
+                tempos.append((offset, beat))
+        if not tempos or not any(
             zones[-1].low * scale <= round(60_000 / beat, 3) <= zones[-1].high * scale
             for _, beat in tempos
         ):
@@ -229,6 +244,8 @@ def stamina(db, data, count, target_bpm):
         if beatmap.mode != rosu.GameMode.Osu or not beatmap.n_circles:
             continue
         objects, _ = chart(raw, False, None, beatmap.slider_multiplier)
+        if not objects:
+            continue
         window = rosu.BeatmapAttributesBuilder(od=beatmap.od).build().od_meh_hit_window
         last = int(objects[-1].end + window) + 1
         best = {}
@@ -260,6 +277,8 @@ def stamina(db, data, count, target_bpm):
         choices.sort(key=lambda c: c[0], reverse=True)
         for _, row, start, bpm in choices[:size]:
             key = row["md5_hash"]
+            start_speed = min(TARGET, max(1, zone.start * scale / bpm))
+            target_speed = min(TARGET, max(start_speed, zone.goal * scale / bpm))
             drills.append(
                 dict(
                     id=f"{key}-{start}-{focus}",
@@ -271,8 +290,8 @@ def stamina(db, data, count, target_bpm):
                     end_ms=start + zone.duration,
                     base_bpm=bpm,
                     target_bpm=target_bpm,
-                    start_speed=min(TARGET, max(1, zone.start * scale / bpm)),
-                    target_speed=min(TARGET, zone.goal * scale / bpm),
+                    start_speed=start_speed,
+                    target_speed=target_speed,
                     step=0.05,
                     min_acc=zone.accuracy,
                     max_gallops=zone.gallops,
@@ -329,7 +348,12 @@ def ingest_drills(db, path, offset=0):
             line = stream.readline()
             if not line.endswith(b"\n"):
                 return offset
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    f"Invalid drill attempt at byte {offset} in {path}"
+                ) from error
             if not valid(row):
                 raise ValueError(f"Invalid drill attempt at byte {offset} in {path}")
             db.execute(

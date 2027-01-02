@@ -143,6 +143,9 @@ def check(args):
         with stream:
             if sensor == "mic":
                 x = np.fromfile(stream, dtype="<i2").astype(float) / 32768
+                if x.size == 0:
+                    lines.append(f"mic {args.mic_device}: 0.00 s, no samples")
+                    continue
                 lines.append(
                     f"mic {args.mic_device}: {len(x) / RATE:.2f} s, RMS {np.sqrt(np.mean(x * x)):.2%}, peak {np.abs(x).max():.2%}"
                 )
@@ -266,9 +269,14 @@ def follow(folder, args, done, results):
                             line = raw.decode(errors="replace").strip()
                             message = transition(line)
                             if message == "StartGameplayClock":
-                                stamp = datetime.fromisoformat(line[:19]).replace(
-                                    tzinfo=UTC
-                                )
+                                try:
+                                    stamp = datetime.fromisoformat(line[:19]).replace(
+                                        tzinfo=UTC
+                                    )
+                                except ValueError:
+                                    player = LivePlayer()
+                                    offset = log.tell()
+                                    continue
                                 if not 0 <= time.time() - stamp.timestamp() <= MAX_AGE:
                                     player = LivePlayer()
                             if message:
@@ -291,10 +299,11 @@ def follow(folder, args, done, results):
                         match = subprocess.run(
                             ["pgrep", "-nx", "osu!"], capture_output=True
                         )
-                        if match.returncode:
+                        pids = match.stdout.split()
+                        if match.returncode or not pids:
                             player = LivePlayer()
                         else:
-                            pidfd = os.pidfd_open(int(match.stdout))
+                            pidfd = os.pidfd_open(int(pids[0]))
                             clips = start(args)
                             active = player.key
                             clock = (player.elapsed, player.clock)

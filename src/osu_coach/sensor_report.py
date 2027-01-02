@@ -9,10 +9,12 @@ def matched_score(attempt, scores):
         return next(
             (s for s in scores if s["online_id"] == attempt["online_score_id"]), None
         )
+    if not attempt["start_ts"] or not attempt["end_ts"]:
+        return None
     candidates = [
         s
         for s in scores
-        if attempt["start_ts"] <= s["played_at"][:19] <= attempt["end_ts"]
+        if s["played_at"] and attempt["start_ts"] <= s["played_at"][:19] <= attempt["end_ts"]
     ]
     return candidates[0] if len(candidates) == 1 else None
 
@@ -24,6 +26,8 @@ def correlations(row, score):
     if not anchors:
         return []
     rate = score["effective_rate"]
+    if not rate or rate <= 0:
+        return []
     groups = json.loads(score["segments"])
     if not any("miss_events" in group for group in groups) and score["count_miss"]:
         return []
@@ -90,11 +94,17 @@ def sensor_lines(db, attempts, rows):
                 parts.append(f"{len(json.loads(row['regrips']))} possible regrips")
             if row["tap_hand"]:
                 tap = json.loads(row["tap_hand"])
-                parts.append(
-                    f"tapping wrist shift {tap['wrist_shift']:.1%} of frame, finger variance {tap['finger_variance']:.5f}"
-                )
+                if (
+                    isinstance(tap, dict)
+                    and "wrist_shift" in tap
+                    and "finger_variance" in tap
+                ):
+                    parts.append(
+                        f"tapping wrist shift {tap['wrist_shift']:.1%} of frame, finger variance {tap['finger_variance']:.5f}"
+                    )
             score = matched_score(attempt, by_map[attempt["beatmap_label"]])
             parts.extend(correlations(row, score))
-            yield f"- {attempt['start_ts']} {attempt['beatmap_label']}: " + ", ".join(
-                parts
-            )
+            if parts:
+                yield f"- {attempt['start_ts']} {attempt['beatmap_label']}: " + ", ".join(
+                    parts
+                )
